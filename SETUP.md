@@ -11,7 +11,7 @@ Illam needs a Firebase project before anyone can sign in. You do this once, in a
 
 ## 2. Register the Android app
 
-1. In **Project settings**, under **Your apps**, add an **Android** app with the package name `com.spmansion.illam`.
+1. In **Project settings**, under **Your apps**, add an **Android** app with the package name `com.prashanth.spmansion`.
 2. Add your SHA-1 fingerprint. Google sign-in fails with `DEVELOPER_ERROR` without it.
 
    For builds made on this computer, run this in the `sp-mansion` folder and copy the `SHA1` line:

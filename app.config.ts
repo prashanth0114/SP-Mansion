@@ -11,11 +11,11 @@ const config: ExpoConfig = {
   scheme: 'illam',
   userInterfaceStyle: 'automatic',
   ios: {
-    bundleIdentifier: 'com.spmansion.illam',
+    bundleIdentifier: 'com.prashanth.spmansion',
     supportsTablet: true,
   },
   android: {
-    package: 'com.spmansion.illam',
+    package: 'com.prashanth.spmansion',
     // Tenant data must not be copied into the phone's cloud backup.
     allowBackup: false,
     adaptiveIcon: {
