@@ -62,6 +62,18 @@ Expo Go cannot run this app, because Google sign-in and the widget need native c
 npx expo run:android
 ```
 
+On Windows, a local build can stop with `ninja: error: mkdir ... No such file or directory`, because some file paths get too long. To avoid it:
+
+1. Build from a short folder such as `C:\illam`.
+2. In Android Studio, open **SDK Manager**, **SDK Tools**, tick **Show Package Details** and install **CMake 3.31.6**.
+3. Run `npx expo prebuild -p android`, then add this to the end of `android/app/build.gradle`. The `android` folder is generated, so add it again if you regenerate it.
+
+   ```groovy
+   android {
+       externalNativeBuild { cmake { version "3.31.6"; buildStagingDirectory "C:/illam/x" } }
+   }
+   ```
+
 To make an APK to share with staff:
 
 ```powershell
