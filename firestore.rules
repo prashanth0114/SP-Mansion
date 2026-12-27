@@ -1,0 +1,63 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function email() {
+      return request.auth.token.email.lower();
+    }
+    function signedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+    function member() {
+      return get(/databases/$(database)/documents/members/$(email())).data;
+    }
+    // Only people listed in /members can see anything.
+    function isStaff() {
+      return signedIn() && exists(/databases/$(database)/documents/members/$(email()));
+    }
+    function isOwner() {
+      return isStaff() && member().role == 'owner';
+    }
+
+    match /members/{memberEmail} {
+      allow get: if signedIn() && (memberEmail == email() || isOwner());
+      allow list: if isOwner();
+      // Owners cannot change or remove themselves, so the app always keeps an owner.
+      allow create, update: if isOwner() && memberEmail != email()
+        && request.resource.data.keys().hasOnly(['role'])
+        && request.resource.data.role in ['owner', 'manager'];
+      allow delete: if isOwner() && memberEmail != email();
+    }
+
+    match /settings/{id} {
+      allow read: if isStaff();
+      allow write: if isOwner();
+    }
+
+    match /tenants/{id} {
+      allow read, create: if isStaff();
+      allow update: if isStaff() && request.resource.data.rent is number && request.resource.data.rent >= 0;
+      allow delete: if isOwner();
+    }
+
+    match /rooms/{id} {
+      allow read, create, update: if isStaff();
+      allow delete: if isOwner();
+    }
+
+    match /payments/{id} {
+      allow read, delete: if isStaff();
+      // A payment is never edited: delete it and record it again.
+      allow create: if isStaff() && request.resource.data.amount is number && request.resource.data.amount > 0;
+    }
+
+    match /expenses/{id} {
+      allow read, delete: if isStaff();
+      allow create, update: if isStaff() && request.resource.data.amount is number && request.resource.data.amount > 0;
+    }
+
+    match /readings/{id} {
+      allow read, create, delete: if isStaff();
+    }
+  }
+}
