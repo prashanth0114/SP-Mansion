@@ -87,7 +87,10 @@ EAS does not read your `.env`. Add the same values first with `npx eas-cli@lates
 - **Reminders are planned on each phone** for the next 45 days and refreshed whenever the app opens. Open it at least once a month.
 - **Home-screen widget**: hold an empty spot on the home screen, choose **Widgets**, then **Illam**. It updates when the app is open.
 - **Saving needs internet.** If a save fails, nothing was stored, so try again.
-- **Rent counts from the due date.** Part payments are carried forward, and paying extra covers later months.
+- **Rent is due on the 1st of every month.** Someone who joins mid-month pays one full month first, and on the next 1st only the days left. Joined 20 December: full rent on the day, 11 of 31 days on 1 January, full rent from 1 February.
+- **Part payments are carried forward**, and paying extra covers later months.
+- **Aadhaar is required to add anyone**, so Storage must be set up first.
+- **Images are shrunk before upload** to a few hundred KB. PDFs are sent as they are, up to 5 MB.
 - **Advance is not income.** It counts as income only if you keep some of it when the person leaves.
 
 ## Checks for developers

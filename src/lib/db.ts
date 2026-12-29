@@ -3,8 +3,10 @@ import {
   type DocumentReference, type Transaction,
 } from 'firebase/firestore';
 
+import { withCycle } from './cycle';
+import { today } from './dates';
 import { db } from './firebase';
-import { advanceChange, applyRent, reverseRent, splitBill } from './ledger';
+import { advanceChange, applyRent, reverseRent, splitBill, type RentChange } from './ledger';
 import type { Expense, ISODate, Member, Payment, PayMethod, Reading, Room, Settings, StoredFile, Tenant, TenantDoc } from './types';
 
 export const col = {
@@ -33,6 +35,10 @@ async function need<T>(tx: Transaction, ref: DocumentReference, what: string): P
   return { id: snap.id, ...snap.data() } as T;
 }
 
+/** Older records are read, and from then on saved, with rent due on the 1st. */
+const needTenant = async (tx: Transaction, ref: DocumentReference) => withCycle(await need<Tenant>(tx, ref, 'tenant'));
+const rentState = (t: Tenant) => ({ cycleStart: t.cycleStart, nextDue: t.nextDue, rentCredit: t.rentCredit });
+
 // Rooms
 
 export type RoomInput = Omit<Room, 'id'>;
@@ -46,31 +52,69 @@ export const deleteRoom = (id: string) => remove(doc(col.rooms, id));
 
 export type TenantInput = Omit<
   Tenant,
-  'id' | 'photo' | 'documents' | 'advanceHeld' | 'vacatedDate' | 'status' | 'rentCredit' | 'ebDue'
+  'id' | 'photo' | 'documents' | 'advanceHeld' | 'vacatedDate' | 'status' | 'rentCredit' | 'ebDue' | 'maintenanceDue'
 >;
 
-/** Creates the tenant and, if the deposit was handed over, records it in the same step. */
-export async function createTenant(
+/** What was handed over on joining. Each amount becomes its own payment entry. */
+export type Joining = { rent: number; advance: number; maintenance: number; method: PayMethod; roomNumber: string };
+
+/** Adds the person, or moves a past one back in, and records what they paid, all in one step. */
+export async function joinTenant(
   id: string,
   input: TenantInput,
   files: { photo: StoredFile | null; documents: TenantDoc[] },
-  deposit: { amount: number; method: PayMethod; roomNumber: string },
-) {
-  await runTransaction(db, async (tx) => {
-    tx.set(doc(col.tenants, id), {
-      ...input, ...files, advanceHeld: deposit.amount, vacatedDate: null, status: 'active', rentCredit: 0, ebDue: 0,
-    });
-    if (deposit.amount > 0) {
-      tx.set(doc(col.payments), {
-        tenantId: id, tenantName: input.name, roomNumber: deposit.roomNumber, type: 'advance',
-        amount: deposit.amount, date: input.joinDate, method: deposit.method, note: '',
-        monthsCovered: 0, creditChange: 0, createdAt: Date.now(),
-      } satisfies Omit<Payment, 'id'>);
+  joining: Joining,
+  rejoin: boolean,
+): Promise<Payment[]> {
+  return runTransaction(db, async (tx) => {
+    const ref = doc(col.tenants, id);
+    if (rejoin) {
+      const before = await needTenant(tx, ref);
+      if (before.status === 'active') throw new Error(`${before.name} already lives here.`);
     }
+    const start = { rent: input.rent, cycleStart: input.cycleStart, nextDue: input.nextDue, rentCredit: 0 };
+    const change = joining.rent > 0 ? applyRent(start, joining.rent) : null;
+    const person = {
+      ...input, ...files, vacatedDate: null, status: 'active',
+      advanceHeld: joining.advance,
+      maintenanceDue: input.maintenance - joining.maintenance,
+      nextDue: change?.nextDue ?? input.nextDue,
+      rentCredit: change?.rentCredit ?? 0,
+    };
+    if (rejoin) tx.update(ref, person);
+    else tx.set(ref, { ...person, ebDue: 0 });
+
+    // One shared moment marks these as one receipt.
+    const createdAt = Date.now();
+    const date = input.joinDate < today() ? input.joinDate : today();
+    return (['rent', 'advance', 'maintenance'] as const).filter((type) => joining[type] > 0).map((type) => {
+      const payRef = doc(col.payments);
+      const payment: Omit<Payment, 'id'> = {
+        tenantId: id, tenantName: input.name, roomNumber: joining.roomNumber, type, amount: joining[type], date,
+        method: joining.method, note: '', monthsCovered: 0, creditChange: 0, createdAt,
+        ...(type === 'rent' && change ? rentEntry(start, change) : {}),
+      };
+      tx.set(payRef, payment);
+      return { id: payRef.id, ...payment };
+    });
   });
 }
 
-export const updateTenant = (id: string, patch: Partial<Omit<Tenant, 'id'>>) => write((tx) => tx.update(doc(col.tenants, id), patch));
+/** `cycle` is given only when the dates were edited, so a payment saved meanwhile is not undone. */
+export async function updateTenant(
+  id: string,
+  patch: Partial<Omit<Tenant, 'id'>>,
+  cycle: Pick<Tenant, 'cycleStart' | 'nextDue'> | null,
+) {
+  await runTransaction(db, async (tx) => {
+    const ref = doc(col.tenants, id);
+    const t = await needTenant(tx, ref);
+    tx.update(ref, {
+      ...patch, ...rentState(t), ...cycle,
+      maintenanceDue: t.maintenanceDue + (patch.maintenance ?? t.maintenance) - t.maintenance,
+    });
+  });
+}
 export const deleteTenant = (id: string) => remove(doc(col.tenants, id));
 
 /** Settles the deposit: what is refunded goes back, the remainder is kept as a deduction. */
@@ -80,7 +124,7 @@ export async function vacateTenant(
 ) {
   await runTransaction(db, async (tx) => {
     const ref = doc(col.tenants, tenantId);
-    const t = await need<Tenant>(tx, ref, 'tenant');
+    const t = await needTenant(tx, ref);
     if (t.status !== 'active') throw new Error(`${t.name} has already vacated.`);
     if (v.refund > t.advanceHeld) throw new Error('The refund is more than the advance held.');
     const entry = (type: 'refund' | 'deduction', amount: number) => {
@@ -98,27 +142,33 @@ export async function vacateTenant(
 
 // Payments
 
+type RentEntry = Pick<Payment, 'monthsCovered' | 'creditChange' | 'dueBefore' | 'rentFor'>;
+const rentEntry = (t: Pick<Tenant, 'nextDue'>, c: RentChange): RentEntry =>
+  ({ monthsCovered: c.monthsCovered, creditChange: c.creditChange, dueBefore: t.nextDue, rentFor: c.rentFor });
+
 export type PaymentInput = Pick<Payment, 'tenantId' | 'roomNumber' | 'type' | 'amount' | 'date' | 'method' | 'note'>;
 
-export async function addPayment(input: PaymentInput) {
-  await runTransaction(db, async (tx) => {
+export async function addPayment(input: PaymentInput): Promise<Payment> {
+  return runTransaction(db, async (tx) => {
     const ref = doc(col.tenants, input.tenantId);
-    const t = await need<Tenant>(tx, ref, 'tenant');
-    let monthsCovered = 0;
-    let creditChange = 0;
+    const t = await needTenant(tx, ref);
+    let rent: RentEntry = { monthsCovered: 0, creditChange: 0 };
     if (input.type === 'rent') {
       const change = applyRent(t, input.amount);
-      ({ monthsCovered, creditChange } = change);
-      tx.update(ref, { nextDue: change.nextDue, rentCredit: change.rentCredit });
+      rent = rentEntry(t, change);
+      tx.update(ref, rentState({ ...t, nextDue: change.nextDue, rentCredit: change.rentCredit }));
     } else if (input.type === 'eb') {
       tx.update(ref, { ebDue: t.ebDue - input.amount });
+    } else if (input.type === 'maintenance') {
+      tx.update(ref, { maintenanceDue: t.maintenanceDue - input.amount });
     } else {
       const change = advanceChange(input.type, input.amount);
       if (change) tx.update(ref, { advanceHeld: t.advanceHeld + change });
     }
-    tx.set(doc(col.payments), {
-      ...input, tenantName: t.name, monthsCovered, creditChange, createdAt: Date.now(),
-    } satisfies Omit<Payment, 'id'>);
+    const payRef = doc(col.payments);
+    const payment: Omit<Payment, 'id'> = { ...input, tenantName: t.name, ...rent, createdAt: Date.now() };
+    tx.set(payRef, payment);
+    return { id: payRef.id, ...payment };
   });
 }
 
@@ -129,8 +179,9 @@ export async function deletePayment(id: string) {
     const ref = doc(col.tenants, p.tenantId);
     const snap = await tx.get(ref);
     if (snap.exists()) {
-      const t = snap.data() as Tenant;
-      if (p.type === 'rent') tx.update(ref, reverseRent(t, p));
+      const t = withCycle({ id: snap.id, ...snap.data() } as Tenant);
+      if (p.type === 'rent') tx.update(ref, rentState({ ...t, ...reverseRent(t, p) }));
+      else if (p.type === 'maintenance') tx.update(ref, { maintenanceDue: t.maintenanceDue + p.amount });
       else if (p.type === 'eb') tx.update(ref, { ebDue: t.ebDue + p.amount });
       else tx.update(ref, { advanceHeld: t.advanceHeld - advanceChange(p.type, p.amount) });
     }

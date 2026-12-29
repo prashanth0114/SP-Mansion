@@ -1,8 +1,13 @@
 /** Calendar dates are plain `YYYY-MM-DD` strings, so a time zone can never shift them. */
 export type ISODate = string;
 
+export type RoomKind = 'room' | 'shop' | 'house' | 'other';
+
 export type Room = {
   id: string;
+  /** Missing on rooms saved before shops and houses were added. */
+  kind?: RoomKind;
+  /** Room number, or the name of a shop or house. */
   number: string;
   floor: number;
   capacity: number;
@@ -22,8 +27,9 @@ export type StoredFile = {
   contentType: string;
 };
 
-export type IdType = 'college' | 'work' | 'government';
-export type DocKind = IdType | 'other';
+export type IdType = 'college' | 'work';
+/** 'government' is the Aadhaar card. 'other' is only on older records. */
+export type DocKind = IdType | 'government' | 'other';
 export type TenantDoc = StoredFile & { kind: DocKind };
 
 export type Tenant = {
@@ -43,11 +49,15 @@ export type Tenant = {
   advance: number;
   /** Deposit currently held: received, less refunded and deducted. */
   advanceHeld: number;
+  /** One-time maintenance charge agreed on joining. */
+  maintenance: number;
+  /** Maintenance still unpaid. */
+  maintenanceDue: number;
   joinDate: ISODate;
   vacatedDate: ISODate | null;
   status: 'active' | 'vacated';
-  /** Day of the month rent renews. Kept apart from nextDue so the 31st survives February. */
-  dueDay: number;
+  /** First day of their first full month; from the next 1st, rent follows calendar months. See cycle.ts. */
+  cycleStart: ISODate;
   /** Due date of the earliest rent that is not fully paid. */
   nextDue: ISODate;
   /** Part payment already received toward nextDue. */
@@ -57,7 +67,7 @@ export type Tenant = {
   reminders: boolean;
 };
 
-export type PaymentType = 'rent' | 'eb' | 'advance' | 'refund' | 'deduction' | 'other';
+export type PaymentType = 'rent' | 'eb' | 'advance' | 'maintenance' | 'refund' | 'deduction' | 'other';
 export type PayMethod = 'upi' | 'cash' | 'bank';
 
 export type Payment = {
@@ -73,6 +83,9 @@ export type Payment = {
   /** Rent only: how this payment moved the tenant's ledger, so it can be undone exactly. */
   monthsCovered: number;
   creditChange: number;
+  /** Rent only, missing on older payments: the due date it was paid against, and the months in words. */
+  dueBefore?: ISODate;
+  rentFor?: string;
   createdAt: number;
 };
 

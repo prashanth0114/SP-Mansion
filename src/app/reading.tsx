@@ -2,6 +2,7 @@ import { useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
 import { View } from 'react-native';
 
+import { isProperty } from '@/lib/beds';
 import { formatDate, today } from '@/lib/dates';
 import { addReading } from '@/lib/db';
 import { splitBill } from '@/lib/ledger';
@@ -34,7 +35,7 @@ export default function ReadingForm() {
 
   const save = async () => {
     const e: Record<string, string> = {};
-    if (!room) e.room = 'Choose a room.';
+    if (!room) e.room = 'Choose a room or property.';
     if (current === null) e.value = 'Enter the number shown on the meter.';
     else if (room && current < room.lastReading) e.value = `The last reading was ${room.lastReading}. Enter that or higher.`;
     if (!perUnit) e.rate = 'Enter the price of one unit.';
@@ -46,7 +47,7 @@ export default function ReadingForm() {
 
   return (
     <Page title="EB reading" footer={<Button icon="flash" label="Save and split bill" busy={busy} onPress={save} />}>
-      <Label label="Room" error={errors.room}><Choice scroll options={rooms.map((r) => ({ value: r.id, label: r.number }))} value={roomId} onChange={(v) => { setRoomId(v); setErrors({}); }} /></Label>
+      <Label label="Room or property" error={errors.room}><Choice scroll options={rooms.map((r) => ({ value: r.id, label: r.number }))} value={roomId} onChange={(v) => { setRoomId(v); setErrors({}); }} /></Label>
       <Field label="Meter reading now" value={value} onChangeText={(v) => { setValue(v); setErrors({}); }} error={errors.value} keyboardType="decimal-pad" placeholder={room ? String(room.lastReading) : '0'}
         hint={room ? `Last reading ${room.lastReading} on ${formatDate(room.lastReadingDate)}` : undefined} />
       <Field label="Price per unit" prefix="₹" value={rate} onChangeText={(v) => { setRate(v); setErrors({}); }} error={errors.rate} keyboardType="decimal-pad" />
@@ -58,7 +59,7 @@ export default function ReadingForm() {
             <CountUp v="h1" value={amount} format={rupees} />
             <View style={{ marginTop: 6 }}>
               {living.length === 0 ? <Txt tone="sub">Nobody lives here, so no one is charged.</Txt> : living.map((t, i) => (
-                <Row key={t.id} last={i === living.length - 1} left={<Avatar name={t.name} path={t.photo?.path} size={40} />} title={t.name} sub={`Bed ${t.bed}`} right={<Txt v="strong">{rupees(shares[t.id])}</Txt>} />
+                <Row key={t.id} last={i === living.length - 1} left={<Avatar name={t.name} path={t.photo?.path} size={40} />} title={t.name} sub={isProperty(room) ? undefined : `Bed ${t.bed}`} right={<Txt v="strong">{rupees(shares[t.id])}</Txt>} />
               ))}
             </View>
           </Card>

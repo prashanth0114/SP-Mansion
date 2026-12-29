@@ -4,16 +4,21 @@ import { View } from 'react-native';
 
 import { today } from '@/lib/dates';
 import { createRoom, updateRoom } from '@/lib/db';
+import { isProperty } from '@/lib/beds';
 import { parseAmount } from '@/lib/money';
 import { useRoom, useStore } from '@/lib/store';
+import type { RoomKind } from '@/lib/types';
 import { Choice, Field, Label, useSave } from '@/ui/form';
 import { Button, goBack, Page } from '@/ui/kit';
+import { PROPERTY_KINDS } from '@/ui/place';
 
 const str = (n?: number) => (n === undefined ? '' : String(n));
 
 export default function RoomForm() {
-  const { id } = useLocalSearchParams<{ id?: string }>();
+  const { id, kind: asked } = useLocalSearchParams<{ id?: string; kind?: RoomKind }>();
   const room = useRoom(id);
+  const [kind, setKind] = useState<RoomKind>(room?.kind ?? asked ?? 'room');
+  const property = isProperty(room) || kind !== 'room';
   const { rooms, active } = useStore();
   const { busy, run } = useSave();
   const [f, setF] = useState({
@@ -31,13 +36,13 @@ export default function RoomForm() {
 
   const save = async () => {
     const number = f.number.trim();
-    const floor = Number(f.floor.trim() || guess);
+    const floor = property ? 0 : Number(f.floor.trim() || guess);
     const rent = f.rent.trim() ? parseAmount(f.rent) : 0;
     const reading = f.reading.trim() ? parseAmount(f.reading) : 0;
-    const capacity = Number(f.capacity);
+    const capacity = property ? 1 : Number(f.capacity);
     const e: Record<string, string> = {};
-    if (!number) e.number = 'Enter the room number.';
-    else if (rooms.some((r) => r.id !== id && r.number.toLowerCase() === number.toLowerCase())) e.number = `Room ${number} already exists.`;
+    if (!number) e.number = property ? 'Enter a name.' : 'Enter the room number.';
+    else if (rooms.some((r) => r.id !== id && r.number.toLowerCase() === number.toLowerCase())) e.number = `${number} already exists.`;
     if (!Number.isInteger(floor) || floor < 0 || floor > 50) e.floor = 'Enter a floor from 0 to 50.';
     if (rent === null) e.rent = 'Enter an amount in rupees.';
     if (reading === null) e.reading = 'Enter the number shown on the meter.';
@@ -45,15 +50,22 @@ export default function RoomForm() {
     if (capacity < living) e.capacity = `${living} people live here now.`;
     setErrors(e);
     if (Object.keys(e).length) return;
-    const details = { number, floor, capacity, defaultRent: rent!, ebMeterNo: f.meter.trim(), notes: f.notes.trim() };
+    const details = { kind, number, floor, capacity, defaultRent: rent!, ebMeterNo: f.meter.trim(), notes: f.notes.trim() };
     const meter = { lastReading: reading!, lastReadingDate: today() };
     // Send the meter only if it was edited here, so a reading saved meanwhile is not undone.
-    const ok = await run(() => (id ? updateRoom(id, f.reading === openedAt ? details : { ...details, ...meter }) : createRoom({ ...details, ...meter })), id ? 'Room updated' : `Room ${number} added`);
+    const ok = await run(() => (id ? updateRoom(id, f.reading === openedAt ? details : { ...details, ...meter }) : createRoom({ ...details, ...meter })), id ? 'Changes saved' : `${property ? '' : 'Room '}${number} added`);
     if (ok) goBack();
   };
 
   return (
-    <Page title={id ? `Edit room ${room?.number ?? ''}` : 'Add room'} footer={<Button label={id ? 'Save changes' : 'Add room'} busy={busy} onPress={save} />}>
+    <Page title={property ? (id ? `Edit ${room?.number ?? ''}` : 'Add shop or house') : id ? `Edit room ${room?.number ?? ''}` : 'Add room'} footer={<Button label={id ? 'Save changes' : property ? 'Add property' : 'Add room'} busy={busy} onPress={save} />}>
+      {property ? (
+        <>
+          <Label label="Type"><Choice options={PROPERTY_KINDS} value={kind} onChange={setKind} /></Label>
+          <Field label="Name" value={f.number} onChangeText={put('number')} error={errors.number} placeholder={kind === 'house' ? 'House 1' : 'Shop 1'} autoCapitalize="words" />
+        </>
+      ) : (
+      <>
       <View style={{ flexDirection: 'row', gap: 12 }}>
         <View style={{ flex: 1.4 }}><Field label="Room number" value={f.number} onChangeText={put('number')} error={errors.number} placeholder="101" autoFocus={!id} /></View>
         <View style={{ flex: 1 }}><Field label="Floor" value={f.floor} onChangeText={put('floor')} error={errors.floor} placeholder={guess} keyboardType="number-pad" /></View>
@@ -61,11 +73,13 @@ export default function RoomForm() {
       <Label label="Beds" error={errors.capacity}>
         <Choice options={['1', '2', '3', '4', '5', '6'].map((v) => ({ value: v, label: v }))} value={f.capacity} onChange={put('capacity')} />
       </Label>
-      <Field label="Usual rent per person" value={f.rent} onChangeText={put('rent')} error={errors.rent} prefix="₹" keyboardType="decimal-pad" placeholder="6000" hint="Filled in for you when you add someone." />
+      </>
+      )}
+      <Field label={property ? 'Monthly rent' : 'Usual rent per person'} value={f.rent} onChangeText={put('rent')} error={errors.rent} prefix="₹" keyboardType="decimal-pad" placeholder="6000" hint="Filled in for you when you add someone." />
       <Field label="EB meter number" value={f.meter} onChangeText={put('meter')} placeholder="Optional" />
       <Field label={id ? 'Current meter reading' : 'Meter reading today'} value={f.reading} onChangeText={put('reading')} error={errors.reading} keyboardType="decimal-pad" placeholder="0"
         hint={id ? 'Change this only if the meter was replaced or the number is wrong. No bill is made.' : 'The next EB bill is measured from here.'} />
-      <Field label="Notes" value={f.notes} onChangeText={put('notes')} multiline placeholder="AC, attached bathroom, balcony" />
+      <Field label="Notes" value={f.notes} onChangeText={put('notes')} multiline placeholder={property ? 'Address, size, agreement dates' : 'AC, attached bathroom, balcony'} />
     </Page>
   );
 }

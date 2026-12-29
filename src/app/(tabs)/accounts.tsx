@@ -8,6 +8,7 @@ import { rupees } from '@/lib/money';
 import { HISTORY_MONTHS, useStore } from '@/lib/store';
 import type { Expense, Payment } from '@/lib/types';
 import { MonthChart } from '@/ui/chart';
+import { Electricity } from '@/ui/electricity';
 import { CATEGORIES, PaymentRow } from '@/ui/entries';
 import { Choice } from '@/ui/form';
 import { Card, CountUp, Empty, IconButton, IconTile, Rise, Row, Section, Txt } from '@/ui/kit';
@@ -16,10 +17,13 @@ import { useColors } from '@/ui/theme';
 
 type Entry = { kind: 'in'; p: Payment } | { kind: 'out'; e: Expense };
 
-export default function Money() {
+type Tab = 'expenses' | 'electricity';
+
+export default function Accounts() {
   const c = useColors();
   const { payments, expenses, tenants, now } = useStore();
   const months = lastMonths(now, HISTORY_MONTHS);
+  const [view, setView] = useState<Tab>('expenses');
   const [chosen, setChosen] = useState<string | null>(null);
   const [show, setShow] = useState<'all' | 'in' | 'out'>('all');
   const month = chosen && months.includes(chosen) ? chosen : monthKey(now);
@@ -39,15 +43,24 @@ export default function Money() {
   });
 
   return (
-    <TabPage title="Money" right={<IconButton icon="receipt-text-plus-outline" label="Add expense" onPress={() => router.push('/expense')} />}>
-      <Rise>
-        <Card>
+    <TabPage title="Accounts" right={view === 'expenses'
+      ? <IconButton icon="receipt-text-plus-outline" label="Add expense" onPress={() => router.push('/expense')} />
+      : <IconButton icon="flash-outline" label="Add EB reading" onPress={() => router.push('/reading')} />}>
+      <View style={{ marginBottom: 14 }}>
+        <Choice options={[{ value: 'expenses', label: 'Income and expenses', icon: 'wallet-outline' }, { value: 'electricity', label: 'Electricity', icon: 'flash-outline' }]} value={view} onChange={setView} />
+      </View>
+      <Card style={{ marginBottom: 12, paddingVertical: 10 }}>
           <View style={s.switch}>
             <IconButton icon="chevron-left" label="Earlier month" onPress={() => at > 0 && setChosen(months[at - 1])} color={at > 0 ? c.ink : c.line} />
             <Txt v="strong">{monthLong(month)}</Txt>
             <IconButton icon="chevron-right" label="Later month" onPress={() => at < months.length - 1 && setChosen(months[at + 1])} color={at < months.length - 1 ? c.ink : c.line} />
           </View>
-          <View style={{ alignItems: 'center', marginVertical: 14 }}>
+      </Card>
+      {view === 'electricity' ? <Electricity month={month} since={`${months[0]}-01`} /> : (
+      <>
+      <Rise>
+        <Card>
+          <View style={{ alignItems: 'center', marginBottom: 14 }}>
             <Txt v="small" tone="sub">{total.net < 0 ? 'Loss' : 'Profit'}</Txt>
             <CountUp v="hero" value={total.net} format={rupees} tone={total.net < 0 ? 'bad' : 'ink'} />
           </View>
@@ -76,7 +89,7 @@ export default function Money() {
         <Card style={{ marginTop: 12, paddingVertical: 4 }}>
           {entries.map((x, i) => {
             const last = i === entries.length - 1;
-            if (x.kind === 'in') return <PaymentRow key={x.p.id} p={x.p} last={last} showName />;
+            if (x.kind === 'in') return <PaymentRow key={x.p.id} p={x.p} among={payments} last={last} showName />;
             const cat = CATEGORIES.find((o) => o.value === x.e.category)!;
             return (
               <Row key={x.e.id} last={last} left={<IconTile icon={cat.icon!} bg={c.warnBg} color={c.warn} />} title={cat.label}
@@ -85,6 +98,8 @@ export default function Money() {
             );
           })}
         </Card>
+      )}
+      </>
       )}
     </TabPage>
   );

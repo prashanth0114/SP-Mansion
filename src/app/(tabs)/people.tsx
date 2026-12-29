@@ -2,6 +2,7 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
 import { StyleSheet, TextInput, View } from 'react-native';
 
+import { placeOf } from '@/lib/beds';
 import { digits } from '@/lib/contact';
 import { rentOwed } from '@/lib/ledger';
 import { rupees } from '@/lib/money';
@@ -25,7 +26,7 @@ export default function People() {
 
   const owes = (id: string) => {
     const t = tenants.find((x) => x.id === id)!;
-    return rentOwed(t, now) + (t.status === 'active' ? Math.max(0, t.ebDue) : 0);
+    return rentOwed(t, now) + (t.status === 'active' ? Math.max(0, t.ebDue) + Math.max(0, t.maintenanceDue) : 0);
   };
   const groups: Record<Filter, typeof tenants> = {
     active: tenants.filter((t) => t.status === 'active'),
@@ -33,7 +34,7 @@ export default function People() {
     vacated: tenants.filter((t) => t.status === 'vacated'),
   };
   const options: Option<Filter>[] = [
-    { value: 'active', label: `Living here ${groups.active.length}` },
+    { value: 'active', label: `Staying ${groups.active.length}` },
     { value: 'due', label: `Owes ${groups.due.length}` },
     { value: 'vacated', label: `Vacated ${groups.vacated.length}` },
   ];
@@ -47,7 +48,7 @@ export default function People() {
     <TabPage title="People" right={<IconButton icon="account-plus-outline" label="Add person" onPress={() => router.push('/tenant/form')} />}>
       <View style={[s.search, { backgroundColor: c.card, borderColor: c.line }]}>
         <Icon name="magnify" color={c.sub} />
-        <TextInput value={text} onChangeText={setText} placeholder="Name, phone, room or company" placeholderTextColor={c.sub} accessibilityLabel="Search people"
+        <TextInput value={text} onChangeText={setText} placeholder="Name, phone, room or shop" placeholderTextColor={c.sub} accessibilityLabel="Search people"
           style={[{ flex: 1, minWidth: 0, height: 50, fontFamily: font.medium, fontSize: 16, color: c.ink }, { outlineStyle: 'none' } as object]} />
         {text ? <Press onPress={() => setText('')} accessibilityLabel="Clear search" hitSlop={10}><Icon name="close-circle" size={19} color={c.sub} /></Press> : null}
       </View>
@@ -55,7 +56,7 @@ export default function People() {
       {list.length === 0 ? (
         q ? <Empty icon="account-search-outline" title="No match" text={`Nobody here matches “${text.trim()}”.`} />
           : filter === 'active' ? <Empty icon="account-plus-outline" title="Nobody added yet" text="Add a person with their room, rent, photo and ID proofs." action="Add person" onAction={() => router.push('/tenant/form')} />
-          : filter === 'due' ? <Empty icon="check" title="All settled" text="Nobody owes rent or electricity right now." />
+          : filter === 'due' ? <Empty icon="check" title="All settled" text="Nobody owes anything right now." />
           : <Empty icon="door-open" title="No one has vacated" text="People you mark as vacated stay here with their records." />
       ) : list.map((t, i) => (
         <Rise key={t.id} i={i} style={{ marginBottom: 10 }}>
@@ -64,7 +65,7 @@ export default function People() {
               <Avatar name={t.name} path={t.photo?.path} size={50} />
               <View style={{ flex: 1, gap: 1 }}>
                 <Txt v="strong" numberOfLines={1}>{t.name}</Txt>
-                <Txt v="small" tone="sub" numberOfLines={1}>Room {roomNo(t.roomId)} · Bed {t.bed}{t.organisation ? ` · ${t.organisation}` : ''}</Txt>
+                <Txt v="small" tone="sub" numberOfLines={1}>{placeOf(rooms.find((r) => r.id === t.roomId), t)}{t.organisation ? ` · ${t.organisation}` : ''}</Txt>
               </View>
               <View style={{ alignItems: 'flex-end', gap: 5 }}>
                 <Txt v="strong">{rupees(filter === 'due' ? owes(t.id) : t.rent)}</Txt>

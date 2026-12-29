@@ -1,49 +1,66 @@
+import { charge, describeMonth, nextDueDate, previousDueDate } from './cycle';
 import { addDays, addMonths, daysBetween, monthKey } from './dates';
 import type { Expense, ISODate, Payment, PaymentType, Tenant } from './types';
 
-type RentState = Pick<Tenant, 'rent' | 'dueDay' | 'nextDue' | 'rentCredit'>;
+type RentState = Pick<Tenant, 'rent' | 'cycleStart' | 'nextDue' | 'rentCredit'>;
 
 /** Rent owed as of `now`, across every month that has fallen due. */
 export function rentOwed(t: RentState & Pick<Tenant, 'status'>, now: ISODate): number {
   if (t.status !== 'active' || t.rent <= 0) return 0;
-  let months = 0;
-  while (addMonths(t.nextDue, months, t.dueDay) <= now) months++;
-  return Math.max(0, months * t.rent - t.rentCredit);
+  let total = 0;
+  for (let due = t.nextDue; due <= now; due = nextDueDate(t, due)) total += charge(t, due);
+  return Math.max(0, total - t.rentCredit);
 }
 
 /** What it takes to clear the earliest unpaid month, or everything overdue if that is more. */
 export function rentToCollect(t: Tenant, now: ISODate): number {
-  return rentOwed(t, now) || Math.max(0, t.rent - t.rentCredit);
+  return rentOwed(t, now) || (t.rent > 0 ? Math.max(0, charge(t, t.nextDue) - t.rentCredit) : 0);
 }
 
-export type RentChange = { nextDue: ISODate; rentCredit: number; monthsCovered: number; creditChange: number };
+export type RentChange = {
+  nextDue: ISODate; rentCredit: number; monthsCovered: number; creditChange: number;
+  /** Which months the money went to, for the receipt. */
+  rentFor: string;
+};
 
 /** Part payments build up as credit; each full month of credit moves the due date on. */
 export function applyRent(t: RentState, amount: number): RentChange {
-  const total = t.rentCredit + amount;
-  const months = t.rent > 0 ? Math.floor(total / t.rent) : 0;
-  const rentCredit = total - months * t.rent;
-  return {
-    nextDue: addMonths(t.nextDue, months, t.dueDay),
-    rentCredit,
-    monthsCovered: months,
-    creditChange: rentCredit - t.rentCredit,
-  };
+  let rentCredit = t.rentCredit + amount;
+  let nextDue = t.nextDue;
+  const covered: string[] = [];
+  while (t.rent > 0 && rentCredit >= charge(t, nextDue)) {
+    rentCredit -= charge(t, nextDue);
+    covered.push(describeMonth(t, nextDue));
+    nextDue = nextDueDate(t, nextDue);
+  }
+  const months = covered.length > 3 ? [`${covered.length} months from ${covered[0]} through ${covered[covered.length - 1]}`] : [...covered];
+  if (rentCredit > 0) months.push(`part of ${describeMonth(t, nextDue)}`);
+  return { nextDue, rentCredit, monthsCovered: covered.length, creditChange: rentCredit - t.rentCredit, rentFor: months.join(', ') };
+}
+
+/** Rent for `months` due dates starting at `due`, at today's rent. */
+function chargeFor(t: RentState, due: ISODate, months: number): number {
+  let total = 0;
+  for (let i = 0; i < months; i++, due = nextDueDate(t, due)) total += charge(t, due);
+  return total;
 }
 
 /** Undoes a payment, even if later payments were recorded or the rent has changed since. */
-export function reverseRent(t: RentState, p: Pick<Payment, 'monthsCovered' | 'creditChange'>) {
-  let months = p.monthsCovered;
+export function reverseRent(t: RentState, p: Pick<Payment, 'monthsCovered' | 'creditChange' | 'dueBefore'>) {
+  let nextDue = t.nextDue;
   let rentCredit = t.rentCredit - p.creditChange;
+  for (let i = 0; i < p.monthsCovered; i++) nextDue = previousDueDate(t, nextDue);
+  // Taking out an earlier payment frees the newest months, which may cost more than the part month it paid for.
+  if (p.dueBefore) rentCredit += chargeFor(t, nextDue, p.monthsCovered) - chargeFor(t, p.dueBefore, p.monthsCovered);
   while (rentCredit < 0 && t.rent > 0) {
-    rentCredit += t.rent;
-    months++;
+    nextDue = previousDueDate(t, nextDue);
+    rentCredit += charge(t, nextDue);
   }
-  while (t.rent > 0 && rentCredit >= t.rent) {
-    rentCredit -= t.rent;
-    months--;
+  while (t.rent > 0 && rentCredit >= charge(t, nextDue)) {
+    rentCredit -= charge(t, nextDue);
+    nextDue = nextDueDate(t, nextDue);
   }
-  return { nextDue: addMonths(t.nextDue, -months, t.dueDay), rentCredit };
+  return { nextDue, rentCredit };
 }
 
 /** Whole-rupee split that always adds back up to the bill. */
@@ -56,7 +73,7 @@ export function splitBill(amount: number, tenantIds: string[]): Record<string, n
 }
 
 /** A deposit is owed back to the tenant, so it is income only once it is deducted. */
-const INCOME: PaymentType[] = ['rent', 'eb', 'deduction', 'other'];
+const INCOME: PaymentType[] = ['rent', 'eb', 'maintenance', 'deduction', 'other'];
 export const isIncome = (type: PaymentType) => INCOME.includes(type);
 
 /** How a payment moves the deposit held for a tenant. */

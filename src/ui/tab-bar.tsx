@@ -13,14 +13,15 @@ const TABS: Record<string, { label: string; on: IconName; off: IconName; slot: n
   index: { label: 'Home', on: 'home-variant', off: 'home-variant-outline', slot: 0 },
   rooms: { label: 'Rooms', on: 'door-open', off: 'door', slot: 1 },
   people: { label: 'People', on: 'account-group', off: 'account-group-outline', slot: 3 },
-  money: { label: 'Money', on: 'wallet', off: 'wallet-outline', slot: 4 },
+  accounts: { label: 'Accounts', on: 'wallet', off: 'wallet-outline', slot: 4 },
 };
 const ACTIONS: { label: string; sub: string; icon: IconName; href: Href }[] = [
-  { label: 'Collect payment', sub: 'Rent, electricity or advance', icon: 'cash-plus', href: '/collect' },
+  { label: 'Collect payment', sub: 'Rent, electricity, advance or maintenance', icon: 'cash-plus', href: '/collect' },
   { label: 'Add person', sub: 'Room, rent, photo and ID proofs', icon: 'account-plus-outline', href: '/tenant/form' },
-  { label: 'EB reading', sub: 'Split the bill across the room', icon: 'flash-outline', href: '/reading' },
+  { label: 'EB reading', sub: 'Work out the bill and split it', icon: 'flash-outline', href: '/reading' },
   { label: 'Add expense', sub: 'Repairs, salary, water and more', icon: 'receipt-text-outline', href: '/expense' },
   { label: 'Add room', sub: 'Number, beds and EB meter', icon: 'door', href: '/room/form' },
+  { label: 'Add shop or house', sub: 'One tenant, one rent, own EB meter', icon: 'storefront-outline', href: '/room/form?kind=shop' },
 ];
 
 /** Room to leave at the end of a tab's scrolling content. */
@@ -66,7 +67,7 @@ export function TabBar({ state, navigateToTab }: BottomTabBarProps) {
           </Press>
         </View>
         {tab('people')}
-        {tab('money')}
+        {tab('accounts')}
       </View>
       <QuickAdd open={open} close={() => setOpen(false)} />
     </View>

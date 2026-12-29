@@ -1,4 +1,5 @@
-import { addDays, addMonths, daysBetween, toDate } from './dates';
+import { charge, nextDueDate } from './cycle';
+import { addDays, daysBetween, toDate } from './dates';
 import { rupees } from './money';
 import type { ISODate, Room, Settings, Tenant } from './types';
 
@@ -34,16 +35,18 @@ export function planReminders(tenants: Tenant[], rooms: Room[], settings: Settin
     const due: Tenant[] = [];
     const soon: Tenant[] = [];
     const late: Tenant[] = [];
+    const dueNext = new Map<string, ISODate>();
     for (const t of watched) {
       // Later months matter too: with the app unopened, next month's rent still falls due.
       let next = t.nextDue;
-      for (let m = 1; next < day; m++) next = addMonths(t.nextDue, m, t.dueDay);
+      while (next < day) next = nextDueDate(t, next);
+      dueNext.set(t.id, next);
       if (next === day) due.push(t);
       else if (settings.remindDaysBefore > 0 && daysBetween(day, next) === settings.remindDaysBefore) soon.push(t);
       else if (nagDay(daysBetween(t.nextDue, day))) late.push(t);
     }
 
-    const total = (list: Tenant[]) => rupees(list.reduce((sum, t) => sum + t.rent, 0));
+    const total = (list: Tenant[]) => rupees(list.reduce((sum, t) => sum + charge(t, dueNext.get(t.id)!), 0));
     const lines: string[] = [];
     if (due.length) lines.push(`Today: ${names(due, byId)}`);
     if (late.length) lines.push(`Overdue: ${names(late, byId)}`);

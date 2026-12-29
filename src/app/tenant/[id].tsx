@@ -4,7 +4,9 @@ import { useState } from 'react';
 import { Linking, Modal, StyleSheet, View } from 'react-native';
 
 import { useMember } from '@/lib/auth';
+import { isProperty, placeOf } from '@/lib/beds';
 import { call, rentMessage, whatsApp } from '@/lib/contact';
+import { describeMonth, partDays } from '@/lib/cycle';
 import { formatDate } from '@/lib/dates';
 import { deleteTenant } from '@/lib/db';
 import { fileUrl, removeFiles } from '@/lib/files';
@@ -40,14 +42,14 @@ export default function TenantScreen() {
     if (file.contentType === 'application/pdf') await Linking.openURL(url);
     else setViewing(url);
   });
-  const collect = (type: 'rent' | 'eb' | 'advance') => router.push({ pathname: '/collect', params: { tenantId: id, type } });
+  const collect = (type: 'rent' | 'eb' | 'advance' | 'maintenance') => router.push({ pathname: '/collect', params: { tenantId: id, type } });
 
   return (
     <Page title="" right={<IconButton icon="pencil-outline" label="Edit details" onPress={() => router.push({ pathname: '/tenant/form', params: { id } })} />}>
       <Rise style={s.hero}>
         <Press disabled={!t.photo} onPress={() => t.photo && openFile(t.photo)} accessibilityLabel={`Photo of ${t.name}`}><Avatar name={t.name} path={t.photo?.path} size={104} /></Press>
         <Txt v="h1" style={{ textAlign: 'center', marginTop: 10 }}>{t.name}</Txt>
-        <Txt tone="sub">Room {room?.number ?? '–'} · Bed {t.bed}</Txt>
+        <Txt tone="sub">{placeOf(room, t)}</Txt>
         <View style={{ marginTop: 8 }}><RentPill tenant={t} now={now} /></View>
       </Rise>
       <Rise i={1} style={s.actions}>
@@ -62,8 +64,10 @@ export default function TenantScreen() {
             <Txt v="small" tone="sub">{owed > 0 ? 'Rent owed now' : 'Next rent'}</Txt>
             <CountUp v="hero" value={rentToCollect(t, now)} format={rupees} tone={t.nextDue < now && owed > 0 ? 'bad' : 'ink'} />
             <Txt tone="sub">{owed > 0 ? 'Due since' : 'Due'} {formatDate(t.nextDue)}{t.rentCredit > 0 ? ` · ${rupees(t.rentCredit)} part paid` : ''}</Txt>
+            {partDays(t, t.nextDue) ? <Txt v="small" tone="sub">{describeMonth(t, t.nextDue)}</Txt> : null}
             <Button label="Collect rent" icon="cash-plus" style={{ marginTop: 14 }} onPress={() => collect('rent')} />
             <Button kind="quiet" label="Send WhatsApp reminder" icon="whatsapp" style={{ marginTop: 8 }} onPress={() => run(() => whatsApp(t.phone, rentMessage(t, rentToCollect(t, now), settings.propertyName)))} />
+            {t.maintenanceDue > 0 ? <Row last={t.ebDue <= 0} title="Maintenance owed" sub="Tap to collect" onPress={() => collect('maintenance')} left={<IconTile icon="wrench-outline" bg={c.warnBg} color={c.warn} />} right={<Txt v="h2">{rupees(t.maintenanceDue)}</Txt>} /> : null}
             {t.ebDue > 0 ? <Row last title="Electricity owed" sub="Tap to collect" onPress={() => collect('eb')} left={<IconTile icon="flash-outline" bg={c.warnBg} color={c.warn} />} right={<Txt v="h2">{rupees(t.ebDue)}</Txt>} /> : null}
           </Card>
         </Rise>
@@ -73,9 +77,10 @@ export default function TenantScreen() {
       <Card style={{ paddingVertical: 4 }}>
         <Fact label="Phone" value={t.phone} />
         {t.emergencyPhone ? <Fact label="Emergency contact" value={t.emergencyPhone} /> : null}
-        <Fact label={t.idType === 'college' ? 'College' : 'Work'} value={t.organisation || 'Not given'} />
+        {isProperty(room) && !t.organisation ? null : <Fact label={isProperty(room) ? 'Business' : t.idType === 'college' ? 'College' : 'Company'} value={t.organisation || 'Not given'} />}
         <Fact label="Monthly rent" value={rupees(t.rent)} />
         <Fact label="Advance" value={t.advanceHeld === t.advance ? rupees(t.advance) : `${rupees(t.advanceHeld)} held of ${rupees(t.advance)}`} />
+        {t.maintenance > 0 ? <Fact label="Maintenance" value={rupees(t.maintenance)} /> : null}
         <Fact label="Joined" value={formatDate(t.joinDate)} />
         {t.vacatedDate ? <Fact label="Vacated" value={formatDate(t.vacatedDate)} /> : null}
         <Fact label="Reminders" value={t.reminders ? 'On' : 'Off'} last={!t.notes} />
@@ -94,11 +99,11 @@ export default function TenantScreen() {
       <Section title="Payments" />
       <Card style={{ paddingVertical: 4 }}>
         {!payments?.length ? <Txt tone="sub" style={{ paddingVertical: 14 }}>{payments ? 'No payments yet.' : 'Loading…'}</Txt>
-          : payments.map((p, i) => <PaymentRow key={p.id} p={p} last={i === payments.length - 1} />)}
+          : payments.map((p, i) => <PaymentRow key={p.id} p={p} among={payments} last={i === payments.length - 1} />)}
       </Card>
 
       <View style={{ gap: 10, marginTop: 28 }}>
-        {living ? <Button kind="danger" icon="door-open" label="Vacate room" onPress={() => router.push({ pathname: '/vacate', params: { tenantId: id } })} />
+        {living ? <Button kind="danger" icon="door-open" label={isProperty(room) ? `Vacate ${room!.number}` : 'Vacate room'} onPress={() => router.push({ pathname: '/vacate', params: { tenantId: id } })} />
           : <Button kind="quiet" icon="door-closed" label="Move back in" onPress={() => router.push({ pathname: '/tenant/form', params: { id, rejoin: '1' } })} />}
         {!living && role === 'owner' ? (
           <Button kind="danger" icon="trash-can-outline" label="Delete person and documents" onPress={() => confirm({

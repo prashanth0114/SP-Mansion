@@ -1,15 +1,19 @@
 import { describe, expect, it } from 'vitest';
 
-import { addMonths, daysBetween, isISODate, relativeDue } from '../src/lib/dates';
+import { freeBeds, placeOf } from '../src/lib/beds';
+import { charge, describeMonth, dueChoices, nextDueDate, previousDueDate, shiftDue, withCycle } from '../src/lib/cycle';
+import { addDays, addMonths, daysBetween, isISODate, relativeDue } from '../src/lib/dates';
 import { advanceChange, applyRent, lastMonths, monthTotals, rentOwed, reverseRent, splitBill, upcomingRent } from '../src/lib/ledger';
 import { parseAmount, rupees, shortRupees } from '../src/lib/money';
+import { receiptHtml, receiptNo, receiptPayments } from '../src/lib/receipt';
 import { planReminders } from '../src/lib/reminders';
+import { rentSheetHtml, rentSheetRows } from '../src/lib/rent-sheet';
 import type { Expense, Payment, Room, Tenant } from '../src/lib/types';
 
 const tenant = (p: Partial<Tenant> = {}): Tenant => ({
   id: 't1', name: 'Arun', phone: '', bed: 'A', roomId: 'r1', idType: 'work', organisation: '', emergencyPhone: '',
-  notes: '', photo: null, documents: [], rent: 6000, advance: 12000, advanceHeld: 12000, joinDate: '2026-01-05',
-  vacatedDate: null, status: 'active', dueDay: 5, nextDue: '2026-02-05', rentCredit: 0, ebDue: 0, reminders: true, ...p,
+  notes: '', photo: null, documents: [], rent: 6000, advance: 12000, advanceHeld: 12000, joinDate: '2026-01-01',
+  maintenance: 0, maintenanceDue: 0, vacatedDate: null, status: 'active', cycleStart: '2026-01-01', nextDue: '2026-02-01', rentCredit: 0, ebDue: 0, reminders: true, ...p,
 });
 
 describe('dates', () => {
@@ -43,35 +47,90 @@ describe('money', () => {
 
 describe('rent', () => {
   it('counts every month that has fallen due', () => {
-    expect(rentOwed(tenant(), '2026-02-04')).toBe(0);
-    expect(rentOwed(tenant(), '2026-02-05')).toBe(6000);
+    expect(rentOwed(tenant(), '2026-01-31')).toBe(0);
+    expect(rentOwed(tenant(), '2026-02-01')).toBe(6000);
     expect(rentOwed(tenant({ rentCredit: 1000 }), '2026-04-10')).toBe(17000);
     expect(rentOwed(tenant({ status: 'vacated' }), '2026-04-10')).toBe(0);
     expect(rentOwed(tenant({ rent: 0 }), '2026-04-10')).toBe(0);
   });
   it('handles full, part and advance months', () => {
-    expect(applyRent(tenant(), 6000)).toMatchObject({ nextDue: '2026-03-05', rentCredit: 0, monthsCovered: 1 });
-    expect(applyRent(tenant(), 2000)).toMatchObject({ nextDue: '2026-02-05', rentCredit: 2000, monthsCovered: 0 });
-    expect(applyRent(tenant({ rentCredit: 2000 }), 16500)).toMatchObject({ nextDue: '2026-05-05', rentCredit: 500, monthsCovered: 3 });
+    expect(applyRent(tenant(), 6000)).toMatchObject({ nextDue: '2026-03-01', rentCredit: 0, monthsCovered: 1, rentFor: 'February 2026' });
+    expect(applyRent(tenant(), 2000)).toMatchObject({ nextDue: '2026-02-01', rentCredit: 2000, monthsCovered: 0, rentFor: 'part of February 2026' });
+    expect(applyRent(tenant({ rentCredit: 2000 }), 16500)).toMatchObject({ nextDue: '2026-05-01', rentCredit: 500, monthsCovered: 3 });
   });
   it('returns to the start when payments are undone in any order', () => {
-    const start = tenant({ dueDay: 31, nextDue: '2026-01-31' });
-    for (const amounts of [[6000], [2000, 4000], [2500, 9000, 500], [18000, 100]]) {
-      for (const flip of [false, true]) {
-        let t = start;
-        const done = amounts.map((a) => {
-          const c = applyRent(t, a);
-          t = { ...t, nextDue: c.nextDue, rentCredit: c.rentCredit };
-          return c;
-        });
-        for (const c of flip ? done : done.reverse()) t = { ...t, ...reverseRent(t, c) };
-        expect([t.nextDue, t.rentCredit]).toEqual(['2026-01-31', 0]);
+    const starts = ['2026-01-01', '2026-12-20', '2026-01-31', '2026-01-28'].map((d) => tenant({ joinDate: d, cycleStart: d, nextDue: d }));
+    for (const start of starts) {
+      for (const amounts of [[6000], [2000, 4000], [2500, 9000, 500], [18000, 100], [6000, 2129, 6000], [7000, 1129, 13000]]) {
+        for (const flip of [false, true]) {
+          let t = start;
+          const done = amounts.map((a) => {
+            const c = { ...applyRent(t, a), dueBefore: t.nextDue };
+            t = { ...t, nextDue: c.nextDue, rentCredit: c.rentCredit };
+            return c;
+          });
+          for (const c of flip ? done : done.reverse()) t = { ...t, ...reverseRent(t, c) };
+          expect([t.nextDue, t.rentCredit]).toEqual([start.nextDue, 0]);
+        }
       }
     }
   });
+  it('undoes the latest payment exactly after the rent goes up', () => {
+    const t = tenant();
+    const c = applyRent(t, 7000);
+    expect(reverseRent({ ...t, nextDue: c.nextDue, rentCredit: c.rentCredit, rent: 6500 }, { ...c, dueBefore: t.nextDue })).toEqual({ nextDue: '2026-02-01', rentCredit: 0 });
+  });
   it('lists overdue before upcoming', () => {
-    const list = [tenant({ id: 'a', nextDue: '2026-02-12' }), tenant({ id: 'b', nextDue: '2026-01-05' }), tenant({ id: 'c', nextDue: '2026-03-05' })];
-    expect(upcomingRent(list, '2026-02-06').map((t) => t.id)).toEqual(['b', 'a']);
+    const list = [tenant({ id: 'a', nextDue: '2026-02-01' }), tenant({ id: 'b', nextDue: '2026-01-01' }), tenant({ id: 'c', nextDue: '2026-03-01' })];
+    expect(upcomingRent(list, '2026-01-28').map((t) => t.id)).toEqual(['b', 'a']);
+  });
+});
+
+describe('rent on the 1st', () => {
+  const join = (d: string, rent = 6000) => tenant({ joinDate: d, cycleStart: d, nextDue: d, rent });
+  const bills = (d: string, n: number) => {
+    const t = join(d);
+    const out: [string, number][] = [];
+    for (let due = t.nextDue; out.length < n; due = nextDueDate(t, due)) out.push([due, charge(t, due)]);
+    return out;
+  };
+  it('charges a full month on joining, then only the days left, then full months', () => {
+    expect(bills('2026-12-20', 4)).toEqual([['2026-12-20', 6000], ['2027-01-01', 2129], ['2027-02-01', 6000], ['2027-03-01', 6000]]);
+    expect(describeMonth(join('2026-12-20'), '2027-01-01')).toBe('January 2027 (11 days)');
+    expect(describeMonth(join('2026-12-20'), '2026-12-20')).toBe('20 Dec 2026 to 20 Jan 2027');
+  });
+  it('has no part month for someone who joins on the 1st, or when no days are left', () => {
+    expect(bills('2026-12-01', 3)).toEqual([['2026-12-01', 6000], ['2027-01-01', 6000], ['2027-02-01', 6000]]);
+    expect(bills('2027-01-31', 3)).toEqual([['2027-01-31', 6000], ['2027-03-01', 6000], ['2027-04-01', 6000]]);
+    expect(bills('2027-01-27', 2)).toEqual([['2027-01-27', 6000], ['2027-02-01', 214]]);
+  });
+  it('steps back the way it came, on every joining day', () => {
+    for (let i = 0; i < 400; i++) {
+      const t = join(addDays('2027-06-01', i));
+      let due = t.nextDue;
+      for (let n = 0; n < 5; n++) {
+        const next = nextDueDate(t, due);
+        expect(next > due).toBe(true);
+        expect(previousDueDate(t, next)).toBe(due);
+        due = next;
+      }
+    }
+  });
+  it('offers sensible due dates and follows a corrected joining date', () => {
+    expect(dueChoices({ cycleStart: '2026-12-20' }, '2027-01-05')).toEqual(['2026-12-20', '2027-01-01', '2027-02-01']);
+    const [a, b] = [{ cycleStart: '2026-12-20' }, { cycleStart: '2026-12-15' }];
+    expect([shiftDue(a, b, '2026-12-20'), shiftDue(a, b, '2027-01-01'), shiftDue(a, b, '2027-03-01')]).toEqual(['2026-12-15', '2027-01-01', '2027-03-01']);
+    expect(shiftDue(a, { cycleStart: '2027-01-31' }, '2027-01-01')).toBe('2027-03-01');
+  });
+  it('moves people from their old due day without losing what they paid', () => {
+    const { cycleStart: _, maintenance: _m, maintenanceDue: _d, ...old } = tenant({ joinDate: '2026-10-20' });
+    expect(withCycle({ ...old, dueDay: 20, nextDue: '2027-01-20' })).toMatchObject({ cycleStart: '2026-12-20', nextDue: '2027-01-01', rentCredit: 0, maintenanceDue: 0 });
+    expect(withCycle({ ...old, dueDay: 20, nextDue: '2027-01-20', rentCredit: 3000 })).toMatchObject({ nextDue: '2027-02-01', rentCredit: 871 });
+    expect(withCycle({ ...old, dueDay: 20, nextDue: '2026-10-20' })).toMatchObject({ cycleStart: '2026-10-20', nextDue: '2026-10-20' });
+    expect(withCycle({ ...old, dueDay: 1, nextDue: '2027-01-01' })).toMatchObject({ nextDue: '2027-01-01' });
+    const t = withCycle({ ...old, dueDay: 20, nextDue: '2027-01-20' });
+    expect(withCycle(t)).toEqual(t);
+    expect(reverseRent(t, { monthsCovered: 2, creditChange: 0 })).toEqual({ nextDue: '2026-11-20', rentCredit: 0 });
   });
 });
 
@@ -100,14 +159,67 @@ describe('reminders', () => {
 
   it('warns before, on and after the due date, then again next month', () => {
     expect(plan([tenant()]).map((r) => `${day(r.at)} ${r.title}`)).toEqual([
-      '2/3 Rent coming up · ₹6,000', '2/5 Rent due today · ₹6,000', '2/6 Rent overdue from 1 tenant', '2/8 Rent overdue from 1 tenant',
-      '2/12 Rent overdue from 1 tenant', '2/19 Rent overdue from 1 tenant', '2/26 Rent overdue from 1 tenant',
-      '3/3 Rent coming up · ₹6,000', '3/5 Rent due today · ₹6,000', '3/12 Rent overdue from 1 tenant',
+      '2/1 Rent due today · ₹6,000', '2/2 Rent overdue from 1 tenant', '2/4 Rent overdue from 1 tenant', '2/8 Rent overdue from 1 tenant',
+      '2/15 Rent overdue from 1 tenant', '2/22 Rent overdue from 1 tenant', '2/27 Rent coming up · ₹6,000',
+      '3/1 Rent due today · ₹6,000', '3/8 Rent overdue from 1 tenant', '3/15 Rent overdue from 1 tenant',
     ]);
+    expect(plan([tenant({ cycleStart: '2026-01-20' })])[0].title).toBe('Rent due today · ₹1,714');
   });
   it('skips vacated and muted tenants and times already past', () => {
     expect(plan([tenant({ status: 'vacated' }), tenant({ reminders: false })])).toEqual([]);
     const due = tenant({ nextDue: '2026-02-01' });
     expect(day(plan([due], new Date(2026, 1, 1, 10))[0].at)).toBe('2/2');
+  });
+});
+
+describe('rent sheet', () => {
+  const rooms = [{ id: 'r1', number: '101' }, { id: 'r2', number: '102' }] as Room[];
+  const row = (t: Partial<Tenant>) => rentSheetRows(rooms, [tenant(t)], '2026-02-10')[0];
+
+  it('covers the whole month, including rent due later in it', () => {
+    expect(row({ nextDue: '2026-03-01' })).toMatchObject({ status: 'Paid', paid: true, owed: 0 });
+    expect(row({ nextDue: '2026-02-28', cycleStart: '2026-02-28' })).toMatchObject({ status: 'Due 28 Feb 2026', paid: false, owed: 6000 });
+    expect(row({ nextDue: '2026-02-01', cycleStart: '2026-01-20' })).toMatchObject({ status: 'Late, due 1 Feb 2026 (8 days)', paid: false, owed: 1714 });
+    expect(row({ nextDue: '2026-01-01', rentCredit: 1000 })).toMatchObject({ status: 'Late, due 1 Jan 2026', paid: false, owed: 11000 });
+    expect(row({ rent: 0 })).toMatchObject({ status: 'No rent', paid: null, owed: 0 });
+  });
+  it('goes room by room and never drops anyone', () => {
+    const people = [tenant({ name: 'Lost', roomId: 'gone' }), tenant({ name: 'C', roomId: 'r2' }), tenant({ name: 'B', bed: 'B' }), tenant({ name: 'A' })];
+    expect(rentSheetRows(rooms, people, '2026-02-10').map((r) => `${r.room} ${r.name}`)).toEqual(['101 A', '101 B', '102 C', '- Lost']);
+  });
+  it('totals what is left and escapes names', () => {
+    const html = rentSheetHtml('SP & Co', rentSheetRows(rooms, [tenant({ name: '<b>Arun' }), tenant({ nextDue: '2026-03-01' })], '2026-02-10'), '2026-02-10');
+    expect(html).toContain('SP &amp; Co: rent for February 2026');
+    expect(html).toContain('&lt;b&gt;Arun');
+    expect(html).toContain('<b>₹6,000</b> to collect from 1 person.');
+  });
+});
+
+describe('receipts', () => {
+  const pay = (p: Partial<Payment>) => ({ id: 'abcdefg', tenantId: 't1', tenantName: 'Arun', roomNumber: '101', type: 'rent', amount: 6000, date: '2026-12-20', method: 'upi', note: '', createdAt: 1, ...p }) as Payment;
+  const all = [pay({ id: 'm', type: 'maintenance', amount: 500 }), pay({ id: 'adv', type: 'advance', amount: 12000 }), pay({ rentFor: '20 Dec 2026 to 20 Jan 2027' }),
+    pay({ id: 'x', createdAt: 2 }), pay({ id: 'y', tenantId: 't2' })];
+
+  it('puts everything paid on joining on one receipt, under one number', () => {
+    for (const from of all.slice(0, 3)) {
+      const list = receiptPayments(from, all);
+      expect(list.map((p) => p.id).sort()).toEqual(['abcdefg', 'adv', 'm']);
+      expect(receiptNo(list)).toBe('20261220-ABCDE');
+      expect(receiptHtml('SP Mansion', list)).toContain('₹18,500');
+    }
+    expect(receiptPayments(all[3], all)).toEqual([all[3]]);
+    expect(receiptPayments(all[3], [])).toEqual([all[3]]);
+  });
+});
+
+describe('shops and houses', () => {
+  it('are let to one tenant and shown without a bed', () => {
+    const shop = { id: 's1', kind: 'shop', number: 'Shop 1', capacity: 1 } as Room;
+    const t = tenant({ roomId: 's1' });
+    expect(freeBeds(shop, [])).toEqual(['A']);
+    expect(freeBeds(shop, [t])).toEqual([]);
+    expect(placeOf(shop, t)).toBe('Shop 1');
+    expect(placeOf({ id: 'r1', number: '101' } as Room, t)).toBe('Room 101 · Bed A');
+    expect(rentSheetRows([shop], [t], '2026-02-10')[0]).toMatchObject({ room: 'Shop 1', bed: '' });
   });
 });

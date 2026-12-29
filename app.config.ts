@@ -5,7 +5,7 @@ const iosUrlScheme = process.env.EXPO_PUBLIC_GOOGLE_IOS_URL_SCHEME;
 const config: ExpoConfig = {
   name: 'Illam',
   slug: 'illam',
-  version: '1.0.0',
+  version: '1.0.1',
   orientation: 'portrait',
   icon: './assets/images/icon.png',
   scheme: 'illam',
@@ -16,6 +16,8 @@ const config: ExpoConfig = {
   },
   android: {
     package: 'com.prashanth.spmansion',
+    // Raise this with every release, or phones refuse the update.
+    versionCode: 2,
     // Tenant data must not be copied into the phone's cloud backup.
     allowBackup: false,
     adaptiveIcon: {

@@ -95,5 +95,6 @@ describe('ID proofs', () => {
     const mine = as('staff@x.com').storage();
     await assertFails(uploadBytes(ref(mine, 'tenants/t1/c'), bytes, { contentType: 'text/html' }));
     await assertFails(uploadBytes(ref(mine, 'elsewhere/c'), bytes, jpg));
+    await assertFails(uploadBytes(ref(mine, 'tenants/t1/big'), new Uint8Array(5 * 1024 * 1024), jpg));
   });
 });

@@ -5,6 +5,7 @@ import { StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useAuth } from '@/lib/auth';
+import { isProperty, placeName } from '@/lib/beds';
 import { monthKey, monthLong, relativeDue } from '@/lib/dates';
 import { monthTotals, rentOwed, rentToCollect, upcomingRent } from '@/lib/ledger';
 import { rupees } from '@/lib/money';
@@ -27,7 +28,9 @@ export default function Home() {
   const upcoming = upcomingRent(active, now);
   const toCollect = upcoming.reduce((n, t) => n + rentToCollect(t, now), 0);
   const ebDue = active.filter((t) => t.ebDue > 0);
-  const beds = rooms.reduce((n, r) => n + r.capacity, 0);
+  const hostel = rooms.filter((r) => !isProperty(r));
+  const inHostel = active.filter((t) => hostel.some((r) => r.id === t.roomId)).length;
+  const beds = hostel.reduce((n, r) => n + r.capacity, 0);
   const first = auth.status === 'ready' ? auth.name.split(' ')[0] : '';
 
   const sky = (
@@ -37,13 +40,13 @@ export default function Home() {
         <View style={s.top}>
           <View style={{ flex: 1 }}>
             <Txt v="small" color={night.dim}>Hello {first}</Txt>
-            <Txt v="h2" color={night.text}>{ready ? `${active.length} of ${beds} beds taken` : 'Illam'}</Txt>
+            <Txt v="h2" color={night.text}>{ready ? `${inHostel} of ${beds} beds taken` : 'Illam'}</Txt>
           </View>
           <IconButton icon="cog-outline" label="Settings" color={night.text} bg="rgba(234,243,241,0.1)" onPress={() => router.push('/settings')} />
         </View>
-        {ready && rooms.length > 0 ? (
+        {ready && hostel.length > 0 ? (
           <>
-            <Facade name={settings.propertyName} rooms={rooms} tenants={active} lateIds={late} />
+            <Facade name={settings.propertyName} rooms={hostel} tenants={active} lateIds={late} />
             <View style={s.legend}>
               <Key color={lamp.base} label="Occupied" />
               <Key color={alarm.base} label="Rent overdue" />
@@ -72,7 +75,7 @@ export default function Home() {
                 <View style={{ marginTop: 8 }}>
                   {upcoming.slice(0, 6).map((t, i, list) => (
                     <Row key={t.id} last={i === list.length - 1} title={t.name}
-                      sub={`Room ${rooms.find((r) => r.id === t.roomId)?.number ?? '–'} · ${relativeDue(t.nextDue, now)}`}
+                      sub={`${placeName(rooms.find((r) => r.id === t.roomId))} · ${relativeDue(t.nextDue, now)}`}
                       onPress={() => router.push({ pathname: '/tenant/[id]', params: { id: t.id } })}
                       left={<Avatar name={t.name} path={t.photo?.path} />}
                       action={
@@ -102,7 +105,7 @@ export default function Home() {
             </Rise>
           ) : null}
 
-          <Section title={monthLong(month)} action="Accounts" onAction={() => router.navigate('/money')} />
+          <Section title={monthLong(month)} action="Accounts" onAction={() => router.navigate('/accounts')} />
           <Rise i={2}>
             <Card>
               <Txt v="small" tone="sub">{totals.net < 0 ? 'Loss so far' : 'Profit so far'}</Txt>

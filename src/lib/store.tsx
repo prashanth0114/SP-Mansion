@@ -5,6 +5,8 @@ import { AppState } from 'react-native';
 import { updateRentWidget } from '@/widget/rent-widget';
 
 import { useAuth } from './auth';
+import { isProperty } from './beds';
+import { withCycle } from './cycle';
 import { addMonths, formatDate, today } from './dates';
 import { col, settingsRef } from './db';
 import { friendlyError } from './errors';
@@ -66,6 +68,11 @@ export function useRoomReadings(roomId: string) {
   return rows ? [...rows].sort((a, b) => b.createdAt - a.createdAt) : null;
 }
 
+/** Every meter reading since `since`, for the electricity page. */
+export function useReadings(since: ISODate) {
+  return useLive<Reading>(`readings>${since}`, () => query(col.readings, where('date', '>=', since), orderBy('date', 'desc')));
+}
+
 /** Today's date, refreshed at midnight and whenever the app comes back to the front. */
 function useToday(): ISODate {
   const [now, setNow] = useState(today);
@@ -81,7 +88,8 @@ function useToday(): ISODate {
   return now;
 }
 
-const byRoomNumber = (a: Room, b: Room) => a.floor - b.floor || a.number.localeCompare(b.number, undefined, { numeric: true });
+const byRoomNumber = (a: Room, b: Room) =>
+  Number(isProperty(a)) - Number(isProperty(b)) || a.floor - b.floor || a.number.localeCompare(b.number, undefined, { numeric: true });
 
 export function StoreProvider({ children }: { children: ReactNode }) {
   const { status } = useAuth();
@@ -103,7 +111,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [signedIn]);
 
   const store = useMemo<Store>(() => {
-    const all = [...(tenants.rows ?? [])].sort((a, b) => a.name.localeCompare(b.name));
+    const all = (tenants.rows ?? []).map(withCycle).sort((a, b) => a.name.localeCompare(b.name));
     return {
       ready: Boolean(rooms.rows && tenants.rows && payments.rows && expenses.rows && saved.done),
       error: rooms.error ?? tenants.error ?? payments.error ?? expenses.error,

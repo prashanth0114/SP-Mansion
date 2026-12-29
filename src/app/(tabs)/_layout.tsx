@@ -10,7 +10,7 @@ export default function TabsLayout() {
       <Tabs.Screen name="index" />
       <Tabs.Screen name="rooms" />
       <Tabs.Screen name="people" />
-      <Tabs.Screen name="money" />
+      <Tabs.Screen name="accounts" />
     </Tabs>
   );
 }

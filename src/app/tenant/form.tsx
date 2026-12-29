@@ -3,60 +3,62 @@ import { useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 import Animated, { FadeIn, FadeOut, LinearTransition } from 'react-native-reanimated';
 
-import { freeBeds } from '@/lib/beds';
+import { freeBeds, isProperty, placeName } from '@/lib/beds';
 import { digits } from '@/lib/contact';
-import { addMonths, parts, today } from '@/lib/dates';
-import { createTenant, newId, updateTenant, type TenantInput } from '@/lib/db';
-import { pickDocuments, pickPhotos, removeFiles, takePhoto, upload, type LocalFile } from '@/lib/files';
-import { parseAmount } from '@/lib/money';
+import { charge, dueChoices, nextDueDate, partDays, previousDueDate, shiftDue } from '@/lib/cycle';
+import { formatDate, monthKey, today } from '@/lib/dates';
+import { joinTenant, newId, updateTenant, type TenantInput } from '@/lib/db';
+import { MAX_MB, pickDocuments, pickPhotos, removeFiles, takePhoto, upload, type LocalFile } from '@/lib/files';
+import { parseAmount, rupees } from '@/lib/money';
 import { useStore, useTenant } from '@/lib/store';
-import type { DocKind, IdType, PayMethod, StoredFile, TenantDoc } from '@/lib/types';
+import type { DocKind, IdType, ISODate, Payment, PayMethod, StoredFile, TenantDoc } from '@/lib/types';
 import { DateField } from '@/ui/date-field';
 import { METHODS } from '@/ui/entries';
 import { Choice, Field, Label, Toggle, useSave, type Option } from '@/ui/form';
-import { Button, Empty, goBack, IconButton, IconTile, Page, Row, Section, Txt } from '@/ui/kit';
+import { Button, Card, Empty, goBack, IconButton, IconTile, Page, Row, Section, Txt } from '@/ui/kit';
+import { offerReceipt } from '@/ui/receipt';
 import { Avatar } from '@/ui/tenant-bits';
+import { useToast } from '@/ui/toast';
 
 const ID_TYPES: Option<IdType>[] = [
-  { value: 'college', label: 'College', icon: 'school-outline' },
+  { value: 'college', label: 'Studying', icon: 'school-outline' },
   { value: 'work', label: 'Working', icon: 'briefcase-outline' },
-  { value: 'government', label: 'Other', icon: 'card-account-details-outline' },
 ];
-const DOC_KINDS: Option<DocKind>[] = [
-  { value: 'college', label: 'College ID' }, { value: 'work', label: 'Work ID' },
-  { value: 'government', label: 'Aadhaar or govt ID' }, { value: 'other', label: 'Other' },
-];
-export const docLabel = (k: DocKind) => DOC_KINDS.find((d) => d.value === k)!.label;
+const DOC_LABELS: Record<DocKind, string> = { government: 'Aadhaar card', college: 'College ID card', work: 'Company ID card', other: 'Other document' };
+export const docLabel = (k: DocKind) => DOC_LABELS[k];
 type NewDoc = LocalFile & { kind: DocKind };
 
 export default function TenantForm() {
   const p = useLocalSearchParams<{ id?: string; roomId?: string; bed?: string; rejoin?: string }>();
   const old = useTenant(p.id);
-  const { rooms, active, settings } = useStore();
+  const { rooms, active, settings, now } = useStore();
+  const toast = useToast();
   const rejoin = Boolean(p.rejoin);
   const { busy, run } = useSave();
+  /** Adding someone, or moving a past person back in: both start a new rent cycle and take joining money. */
+  const joining = !old || rejoin;
 
   const startRoom = rooms.find((r) => r.id === (p.roomId ?? old?.roomId));
   const open = freeBeds(startRoom, active, p.id);
   const [f, setF] = useState({
     name: old?.name ?? '', phone: old?.phone ?? '', organisation: old?.organisation ?? '', emergencyPhone: old?.emergencyPhone ?? '', notes: old?.notes ?? '',
     rent: old ? String(old.rent) : startRoom?.defaultRent ? String(startRoom.defaultRent) : '', advance: old ? String(old.advance) : '',
+    maintenance: old && !rejoin && old.maintenance ? String(old.maintenance) : '',
   });
   const [roomId, setRoomId] = useState(startRoom?.id ?? null);
   const [bed, setBed] = useState<string | null>(p.bed ?? (old && open.includes(old.bed) ? old.bed : open[0]) ?? null);
-  const [idType, setIdType] = useState<IdType>(old?.idType ?? 'work');
+  // Older records may hold a third type, since removed.
+  const [idType, setIdType] = useState<IdType>(old?.idType === 'college' ? 'college' : 'work');
   const [joinDate, setJoinDate] = useState(rejoin || !old ? today() : old.joinDate);
-  // Until it is chosen, the first rent falls due on the joining date.
-  const [due, setDue] = useState(rejoin ? today() : (old?.nextDue ?? null));
-  const [openedDue] = useState(due);
-  const nextDue = due ?? joinDate;
+  /** Set only when picked by hand; otherwise it follows the joining date. */
+  const [due, setDue] = useState<ISODate | null>(null);
+  const [opened] = useState(old && !rejoin ? { joinDate: old.joinDate, cycleStart: old.cycleStart, nextDue: old.nextDue } : null);
   const [paid, setPaid] = useState(true);
   const [method, setMethod] = useState<PayMethod>('upi');
   const [reminders, setReminders] = useState(old?.reminders ?? true);
   const [photo, setPhoto] = useState<LocalFile | null>(null);
   const [kept, setKept] = useState<TenantDoc[]>(old?.documents ?? []);
   const [added, setAdded] = useState<NewDoc[]>([]);
-  const [kind, setKind] = useState<DocKind>('government');
   const [errors, setErrors] = useState<Record<string, string>>({});
   const put = (k: keyof typeof f) => (v: string) => {
     setF((o) => ({ ...o, [k]: v }));
@@ -65,10 +67,12 @@ export default function TenantForm() {
 
   if (!rooms.length) return <Page title="Add person"><Empty icon="door" title="Add a room first" text="Every person lives in a room, so create one before adding people." /></Page>;
 
-  const beds = freeBeds(rooms.find((r) => r.id === roomId), active, p.id);
+  const place = rooms.find((r) => r.id === roomId);
+  const property = isProperty(place);
+  const beds = freeBeds(place, active, p.id);
   const roomOptions = rooms
     .filter((r) => r.id === roomId || freeBeds(r, active, p.id).length > 0)
-    .map((r) => ({ value: r.id, label: r.number }));
+    .map((r) => ({ value: r.id, label: isProperty(r) ? placeName(r) : r.number }));
 
   const chooseRoom = (next: string) => {
     const room = rooms.find((r) => r.id === next);
@@ -76,10 +80,34 @@ export default function TenantForm() {
     setBed(freeBeds(room, active, p.id)[0] ?? null);
     if (!old && room?.defaultRent) put('rent')(String(room.defaultRent));
   };
-  const attach = (pick: () => Promise<LocalFile[]>) => run(async () => {
+  const attach = (kind: DocKind, pick: () => Promise<LocalFile[]>) => run(async () => {
     const files = await pick();
     setAdded((a) => [...a, ...files.map((x) => ({ ...x, kind }))]);
+    if (kind === 'government' && files.length) setErrors((e) => ({ ...e, aadhaar: '' }));
   });
+
+  // Someone who joined in an earlier month has usually paid part of it already, so the next due date is asked for.
+  const joinedEarlier = monthKey(joinDate) < monthKey(now);
+  const cycleStart = opened && (joinDate === opened.joinDate || opened.cycleStart !== opened.joinDate) ? opened.cycleStart : joinDate;
+  const cycle = { cycleStart, rent: parseAmount(f.rent) ?? 0 };
+  const choices = opened
+    ? [previousDueDate(cycle, opened.nextDue), opened.nextDue, nextDueDate(cycle, opened.nextDue)].filter((d) => d >= cycleStart)
+    : dueChoices(cycle, now);
+  const autoDue = opened
+    ? (cycleStart === opened.cycleStart ? opened.nextDue : shiftDue(opened, cycle, opened.nextDue))
+    : joinedEarlier ? choices.filter((d) => d <= now).pop() ?? joinDate : joinDate;
+  const nextDue = due ?? autoDue;
+  const dueOptions = [...new Set([...choices, nextDue])].sort().map((d) => ({ value: d, label: formatDate(d) }));
+  const changeJoinDate = (d: ISODate) => {
+    setJoinDate(d);
+    setDue(null);
+  };
+  /** The first full month is paid now only if it is still the next thing due. */
+  const firstRent = joining && nextDue === cycleStart ? cycle.rent : 0;
+  const advanceNow = parseAmount(f.advance) ?? 0;
+  const maintenanceNow = parseAmount(f.maintenance) ?? 0;
+  const onJoining = firstRent + advanceNow + maintenanceNow;
+  const second = nextDueDate(cycle, cycleStart);
   const choosePhoto = (pick: () => Promise<LocalFile[]>) => run(async () => {
     const [x] = await pick();
     if (x) setPhoto(x);
@@ -88,26 +116,34 @@ export default function TenantForm() {
   const save = async () => {
     const rent = parseAmount(f.rent);
     const advance = f.advance.trim() ? parseAmount(f.advance) : 0;
+    const maintenance = f.maintenance.trim() ? parseAmount(f.maintenance) : 0;
     const e: Record<string, string> = {};
     if (!f.name.trim()) e.name = 'Enter their name.';
     if (digits(f.phone).length < 10) e.phone = 'Enter a phone number with at least 10 digits.';
+    if (!property && !f.organisation.trim()) e.organisation = idType === 'college' ? 'Enter the college name.' : 'Enter the company name.';
     if (f.emergencyPhone.trim() && digits(f.emergencyPhone).length < 10) e.emergencyPhone = 'Enter at least 10 digits, or leave it empty.';
     if (rent === null) e.rent = 'Enter the monthly rent.';
     if (advance === null) e.advance = 'Enter an amount in rupees.';
+    if (maintenance === null) e.maintenance = 'Enter an amount in rupees.';
+    // People saved before Aadhaar was required can still be edited, but one that is there cannot be taken away.
+    const hasAadhaar = [...kept, ...added].some((d) => d.kind === 'government');
+    if (!hasAadhaar && (joining || old.documents.some((d) => d.kind === 'government'))) e.aadhaar = 'Add their Aadhaar card.';
     if (!roomId) e.room = 'Choose a room.';
     else if (!bed || !beds.includes(bed)) e.room = 'Choose a free bed.';
     setErrors(e);
-    if (Object.keys(e).length) return;
+    if (Object.keys(e).length) {
+      toast(Object.values(e)[0], 'bad');
+      return;
+    }
 
     const id = p.id ?? newId();
     const input: TenantInput = {
       name: f.name.trim(), phone: f.phone.trim(), organisation: f.organisation.trim(), emergencyPhone: f.emergencyPhone.trim(), notes: f.notes.trim(),
-      bed: bed!, roomId: roomId!, idType, rent: rent!, advance: advance!, joinDate, nextDue, reminders,
-      dueDay: parts(nextDue).d,
+      bed: bed!, roomId: roomId!, idType, rent: rent!, advance: advance!, maintenance: maintenance!, joinDate, cycleStart, nextDue, reminders,
     };
-    // Leave the due date alone unless it was edited here, so a payment saved meanwhile is not undone.
-    const { nextDue: _due, dueDay: _day, ...details } = input;
-    const patch = rejoin || due !== openedDue ? input : details;
+    const { cycleStart: _start, nextDue: _due, ...details } = input;
+    const datesEdited = opened && (cycleStart !== opened.cycleStart || nextDue !== opened.nextDue);
+    let received: Payment[] = [];
     const ok = await run(async () => {
       const sent: StoredFile[] = [];
       try {
@@ -120,8 +156,10 @@ export default function TenantForm() {
           newDocs.push({ ...stored, kind: d.kind });
         }
         const files = { photo: newPhoto ?? old?.photo ?? null, documents: [...kept, ...newDocs] };
-        if (old) await updateTenant(id, { ...patch, ...files, ...(rejoin ? { status: 'active' as const, vacatedDate: null, rentCredit: 0 } : {}) });
-        else await createTenant(id, input, files, { amount: paid ? advance! : 0, method, roomNumber: rooms.find((r) => r.id === roomId)!.number });
+        if (joining) {
+          const money = paid ? { rent: firstRent, advance: advance!, maintenance: maintenance! } : { rent: 0, advance: 0, maintenance: 0 };
+          received = await joinTenant(id, input, files, { ...money, method, roomNumber: place!.number }, rejoin);
+        } else await updateTenant(id, { ...details, ...files }, datesEdited ? { cycleStart, nextDue } : null);
       } catch (err) {
         await removeFiles(sent);
         throw err;
@@ -132,7 +170,9 @@ export default function TenantForm() {
         await removeFiles(dropped);
       }
     }, old ? 'Details saved' : `${input.name} added`);
-    if (ok) goBack();
+    if (!ok) return;
+    goBack();
+    offerReceipt(settings.propertyName, received, toast);
   };
 
   const title = rejoin ? 'Move back in' : old ? 'Edit person' : 'Add person';
@@ -141,49 +181,74 @@ export default function TenantForm() {
       <View style={s.photo}>
         <Avatar name={f.name} uri={photo?.uri} path={old?.photo?.path} size={96} />
         <View style={{ flex: 1, gap: 8 }}>
-          <Button kind="quiet" icon="camera-outline" label="Take photo" onPress={() => choosePhoto(() => takePhoto('Photo'))} />
-          <Button kind="quiet" icon="image-outline" label="Choose photo" onPress={() => choosePhoto(() => pickPhotos('Photo', false))} />
+          <Button kind="quiet" icon="camera-outline" label="Take photo" onPress={() => choosePhoto(() => takePhoto('Photo', true))} />
+          <Button kind="quiet" icon="image-outline" label="Choose photo" onPress={() => choosePhoto(() => pickPhotos('Photo', true))} />
         </View>
       </View>
       <Field label="Name" value={f.name} onChangeText={put('name')} error={errors.name} autoCapitalize="words" placeholder="Full name" />
       <Field label="Phone" value={f.phone} onChangeText={put('phone')} error={errors.phone} keyboardType="phone-pad" placeholder="98765 43210" />
-      <Label label="Studying or working"><Choice options={ID_TYPES} value={idType} onChange={setIdType} /></Label>
-      <Field label={idType === 'college' ? 'College' : 'Company'} value={f.organisation} onChangeText={put('organisation')} placeholder="Optional" />
+      {property ? (
+        <Field label="Business name" value={f.organisation} onChangeText={put('organisation')} placeholder="Optional" />
+      ) : (
+        <>
+          <Label label="Studying or working"><Choice options={ID_TYPES} value={idType} onChange={(v) => { setIdType(v); setErrors((e) => ({ ...e, organisation: '' })); }} /></Label>
+          <Field label={idType === 'college' ? 'College name' : 'Company name'} value={f.organisation} onChangeText={put('organisation')} error={errors.organisation} autoCapitalize="words"
+            placeholder={idType === 'college' ? 'Where they study' : 'Where they work'} />
+        </>
+      )}
       <Field label="Emergency contact" value={f.emergencyPhone} onChangeText={put('emergencyPhone')} error={errors.emergencyPhone} keyboardType="phone-pad" placeholder="Parent or guardian, optional" />
 
-      <Section title="Room and rent" />
-      <Label label="Room" error={errors.room} hint="Full rooms are hidden."><Choice scroll options={roomOptions} value={roomId} onChange={chooseRoom} /></Label>
-      {roomId ? <Label label="Bed"><Choice options={beds.map((b) => ({ value: b, label: b }))} value={bed} onChange={setBed} /></Label> : null}
+      <Section title="Place and rent" />
+      <Label label="Room or property" error={errors.room} hint="Full rooms are hidden."><Choice scroll options={roomOptions} value={roomId} onChange={chooseRoom} /></Label>
+      {roomId && !property ? <Label label="Bed"><Choice options={beds.map((b) => ({ value: b, label: b }))} value={bed} onChange={setBed} /></Label> : null}
       <Field label="Monthly rent" value={f.rent} onChangeText={put('rent')} error={errors.rent} prefix="₹" keyboardType="decimal-pad" placeholder="6000" />
       <Field label="Advance" value={f.advance} onChangeText={put('advance')} error={errors.advance} prefix="₹" keyboardType="decimal-pad" placeholder="0"
         hint={old ? 'The agreed amount. Record money received with Collect payment.' : undefined} />
-      {!old && (parseAmount(f.advance) ?? 0) > 0 ? (
+      <Field label="Maintenance charge" value={f.maintenance} onChangeText={put('maintenance')} error={errors.maintenance} prefix="₹" keyboardType="decimal-pad" placeholder="0" hint="Optional. Taken once, on joining." />
+      <DateField label="Joining date" value={joinDate} onChange={changeJoinDate} />
+      {opened || joinedEarlier ? (
+        <Label label="Next rent due" hint={joining ? 'Choose the first rent they have not paid yet.' : 'Rent is due on the 1st of every month.'}>
+          <Choice options={dueOptions} value={nextDue} onChange={setDue} />
+        </Label>
+      ) : null}
+      {joining ? (
+        <Card style={{ marginBottom: 18, paddingVertical: 6 }}>
+          {firstRent > 0 ? <Row title="First month rent" sub={`From ${formatDate(cycleStart)}, one full month`} right={<Txt v="strong">{rupees(firstRent)}</Txt>} /> : null}
+          {advanceNow > 0 ? <Row title="Advance" right={<Txt v="strong">{rupees(advanceNow)}</Txt>} /> : null}
+          {maintenanceNow > 0 ? <Row title="Maintenance" right={<Txt v="strong">{rupees(maintenanceNow)}</Txt>} /> : null}
+          <Row title="To pay on joining" right={<Txt v="h2">{rupees(onJoining)}</Txt>} last={!firstRent} />
+          {firstRent > 0 ? (
+            <Row last title={`Then on ${formatDate(second)}`} right={<Txt v="strong">{rupees(charge(cycle, second))}</Txt>}
+              sub={partDays(cycle, second) ? `${partDays(cycle, second)} days left in the month. Full rent from ${formatDate(nextDueDate(cycle, second))}.` : 'Full rent on the 1st of every month.'} />
+          ) : null}
+        </Card>
+      ) : null}
+      {onJoining > 0 && joining ? (
         <Animated.View entering={FadeIn} exiting={FadeOut}>
-          <Toggle label="Advance received" hint="Turn off if they will pay it later." value={paid} onChange={setPaid} />
+          <Toggle label={`${rupees(onJoining)} received`} hint="Turn off if they have not paid, or paid only part. Then use Collect payment." value={paid} onChange={setPaid} />
           {paid ? <Label label="Received by"><Choice options={METHODS} value={method} onChange={setMethod} /></Label> : null}
         </Animated.View>
-      ) : null}
-      <DateField label="Joining date" value={joinDate} onChange={setJoinDate} />
-      <DateField label={old ? 'Next rent due' : 'First rent due'} value={nextDue} onChange={setDue} hint="Renews on this day every month." />
-      {!old && nextDue === joinDate ? (
-        <Button kind="quiet" label="First month already paid? Start next month" onPress={() => setDue(addMonths(joinDate, 1))} style={{ marginBottom: 18 }} />
       ) : null}
       <Toggle label="Rent reminders" hint={settings.remindDaysBefore ? `${settings.remindDaysBefore} days before, on the day, and when late.` : 'On the day, and when late.'} value={reminders} onChange={setReminders} />
 
       <Section title="ID proofs" />
-      <Label label="Type of document"><Choice options={DOC_KINDS} value={kind} onChange={setKind} /></Label>
-      <View style={s.attach}>
-        <Button kind="quiet" icon="camera-outline" label="Camera" style={{ flex: 1 }} onPress={() => attach(() => takePhoto(docLabel(kind)))} />
-        <Button kind="quiet" icon="image-multiple-outline" label="Photos" style={{ flex: 1 }} onPress={() => attach(() => pickPhotos(docLabel(kind), true))} />
-        <Button kind="quiet" icon="file-pdf-box" label="Files" style={{ flex: 1 }} onPress={() => attach(() => pickDocuments())} />
-      </View>
+      {(['government', property ? 'other' : idType] as DocKind[]).map((kind) => (
+        <Label key={kind} label={kind === 'government' ? 'Aadhaar card' : `${docLabel(kind)} (optional)`} error={kind === 'government' ? errors.aadhaar : undefined}
+          hint={kind === 'government' ? 'Required. Add the front and back.' : kind === 'other' ? 'Such as the rent agreement.' : undefined}>
+          <View style={s.attach}>
+            <Button kind="quiet" icon="camera-outline" label="Camera" style={{ flex: 1 }} onPress={() => attach(kind, () => takePhoto(docLabel(kind)))} />
+            <Button kind="quiet" icon="image-multiple-outline" label="Photos" style={{ flex: 1 }} onPress={() => attach(kind, () => pickPhotos(docLabel(kind)))} />
+            <Button kind="quiet" icon="file-pdf-box" label="Files" style={{ flex: 1 }} onPress={() => attach(kind, pickDocuments)} />
+          </View>
+        </Label>
+      ))}
       {[...kept.map((d) => ({ d, isNew: false })), ...added.map((d) => ({ d, isNew: true }))].map(({ d, isNew }) => (
         <Animated.View key={d.id} entering={FadeIn} exiting={FadeOut} layout={LinearTransition}>
           <Row left={<IconTile icon={d.contentType === 'application/pdf' ? 'file-pdf-box' : 'image-outline'} />} title={docLabel(d.kind)} sub={d.name}
             action={<IconButton icon="close" label={`Remove ${d.name}`} onPress={() => (isNew ? setAdded((a) => a.filter((x) => x.id !== d.id)) : setKept((a) => a.filter((x) => x.id !== d.id)))} />} />
         </Animated.View>
       ))}
-      <Txt v="small" tone="sub" style={{ marginVertical: 12 }}>JPG, PNG or PDF, up to 10 MB each. Only your staff can open them.</Txt>
+      <Txt v="small" tone="sub" style={{ marginVertical: 12 }}>Photos are made smaller before upload. PDFs can be up to {MAX_MB} MB. Only your staff can open them.</Txt>
       <Field label="Notes" value={f.notes} onChangeText={put('notes')} multiline placeholder="Anything worth remembering" />
     </Page>
   );

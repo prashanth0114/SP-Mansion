@@ -23,11 +23,12 @@ export default function Vacate() {
   const [method, setMethod] = useState<PayMethod>('upi');
   const [note, setNote] = useState('');
   const [error, setError] = useState('');
-  if (!t) return <Page title="Vacate room"><Empty icon="account-outline" title="Person not found" text="They may have been deleted." /></Page>;
+  if (!t) return <Page title="Vacate"><Empty icon="account-outline" title="Person not found" text="They may have been deleted." /></Page>;
 
   const rent = rentOwed(t, now);
   const eb = Math.max(0, t.ebDue);
-  const text = typed ?? String(Math.max(0, t.advanceHeld - rent - eb));
+  const maintenance = Math.max(0, t.maintenanceDue);
+  const text = typed ?? String(Math.max(0, t.advanceHeld - rent - eb - maintenance));
   const refund = parseAmount(text || '0');
   const kept = refund === null ? 0 : t.advanceHeld - refund;
 
@@ -40,10 +41,11 @@ export default function Vacate() {
   };
 
   return (
-    <Page title={`Vacate ${t.name}`} footer={<Button label="Confirm and free the bed" icon="door-open" busy={busy} onPress={save} />}>
+    <Page title={`Vacate ${t.name}`} footer={<Button label="Confirm and vacate" icon="door-open" busy={busy} onPress={save} />}>
       <Card style={{ paddingVertical: 4, marginBottom: 20 }}>
         <Row title="Advance held" right={<Txt v="strong">{rupees(t.advanceHeld)}</Txt>} />
         <Row title="Rent owed" right={<Txt v="strong" tone={rent ? 'bad' : 'ink'}>{rupees(rent)}</Txt>} />
+        {maintenance ? <Row title="Maintenance owed" right={<Txt v="strong" tone="bad">{rupees(maintenance)}</Txt>} /> : null}
         <Row title="Electricity owed" sub="Take a final EB reading first" right={<Txt v="strong" tone={eb ? 'bad' : 'ink'}>{rupees(eb)}</Txt>} last />
       </Card>
       <DateField label="Vacating date" value={date} onChange={setDate} />
