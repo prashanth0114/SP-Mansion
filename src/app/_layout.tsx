@@ -10,7 +10,7 @@ import { StatusBar } from 'expo-status-bar';
 import { useEffect } from 'react';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
-import { AuthProvider, useAuth } from '@/lib/auth';
+import { AuthProvider, useAuth, useOffice } from '@/lib/auth';
 import { StoreProvider } from '@/lib/store';
 import { useColors } from '@/ui/theme';
 import { ToastProvider } from '@/ui/toast';
@@ -43,6 +43,7 @@ export default function RootLayout() {
 function Screens() {
   const c = useColors();
   const inside = useAuth().status === 'ready';
+  const office = useOffice();
   return (
     <>
       <StatusBar style="auto" />
@@ -50,14 +51,17 @@ function Screens() {
         <Stack.Protected guard={inside}>
           <Stack.Screen name="(tabs)" />
           <Stack.Screen name="room/[id]" />
-          <Stack.Screen name="room/form" />
           <Stack.Screen name="tenant/[id]" />
+          <Stack.Screen name="settings" />
+        </Stack.Protected>
+        <Stack.Protected guard={inside && office}>
+          <Stack.Screen name="room/form" />
           <Stack.Screen name="tenant/form" />
+          <Stack.Screen name="message" />
           <Stack.Screen name="collect" options={{ animation: 'slide_from_bottom' }} />
           <Stack.Screen name="reading" options={{ animation: 'slide_from_bottom' }} />
           <Stack.Screen name="expense" options={{ animation: 'slide_from_bottom' }} />
           <Stack.Screen name="vacate" options={{ animation: 'slide_from_bottom' }} />
-          <Stack.Screen name="settings" />
         </Stack.Protected>
         <Stack.Protected guard={!inside}>
           <Stack.Screen name="login" options={{ animation: 'fade' }} />

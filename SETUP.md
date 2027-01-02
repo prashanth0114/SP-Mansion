@@ -46,13 +46,24 @@ If it asks to let Storage rules read Firestore, answer yes. That is how Storage 
 
 ## 5. Make yourself the owner
 
-Only people on the staff list can open the app, and the first one is added by hand.
+Anyone who signs in joins as staff, who see only rooms, names and phone numbers. The first owner is set by hand.
 
 1. In **Firestore Database**, choose **Start collection** and name it `members`.
 2. Set the **Document ID** to your Gmail address, in lowercase.
 3. Add one field: `role`, type string, value `owner`.
 
-Everyone else can be added in the app, under **Settings**, **Staff**.
+Everyone else gets their role in the app, under **Settings**, **People with access**.
+
+| Role | Can do |
+| --- | --- |
+| Staff | See rooms, names, phones and emergency contacts |
+| Manager | Also rent, payments, electricity, ID proofs, and adding people and rooms |
+| Co-owner | Also settings, deleting, and changing roles, except an owner's |
+| Owner | Everything |
+
+Removing someone sets their role to `blocked`. Do not delete their entry in `members`, or they can join again as staff.
+
+Staff read copies kept in `contacts`, `places` and `settings/public`. The phones of owners and managers update these whenever the app is open.
 
 ## 6. Run it
 

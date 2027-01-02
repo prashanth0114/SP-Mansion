@@ -1,10 +1,11 @@
 import { Linking } from 'react-native';
 
+import { digits } from './contact-digits';
 import { formatDate } from './dates';
 import { rupees } from './money';
 import type { Tenant } from './types';
 
-export const digits = (phone: string) => phone.replace(/\D/g, '');
+export { digits };
 export const call = (phone: string) => Linking.openURL(`tel:${phone.replace(/[^\d+]/g, '')}`);
 
 /** Opens WhatsApp with the message typed in. The person still presses send. */

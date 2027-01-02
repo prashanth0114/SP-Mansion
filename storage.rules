@@ -2,17 +2,30 @@ rules_version = '2';
 
 service firebase.storage {
   match /b/{bucket}/o {
+    // Same list of people and roles as Firestore.
+    function hasRole(roles) {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && firestore.get(/databases/(default)/documents/members/$(request.auth.token.email.lower())).data.role in roles;
+    }
+    function isOffice() {
+      return hasRole(['owner', 'coowner', 'manager']);
+    }
+    function small() {
+      return request.resource.size < 5 * 1024 * 1024;
+    }
+
+    // ID proofs: never for staff.
     match /tenants/{tenantId}/{file} {
-      // Same list of people as Firestore. ID proofs are never public.
-      function isStaff() {
-        return request.auth != null
-          && request.auth.token.email_verified == true
-          && firestore.exists(/databases/(default)/documents/members/$(request.auth.token.email.lower()));
-      }
-      allow read, delete: if isStaff();
-      allow create, update: if isStaff()
-        && request.resource.size < 5 * 1024 * 1024
+      allow read, delete: if isOffice();
+      allow create, update: if isOffice() && small()
         && (request.resource.contentType.matches('image/.*') || request.resource.contentType == 'application/pdf');
+    }
+    // Faces, shown beside names.
+    match /photos/{tenantId}/{file} {
+      allow read: if hasRole(['owner', 'coowner', 'manager', 'staff']);
+      allow delete: if isOffice();
+      allow create, update: if isOffice() && small() && request.resource.contentType.matches('image/.*');
     }
   }
 }

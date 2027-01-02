@@ -1,4 +1,4 @@
-import type { Room, Tenant } from './types';
+import type { Building, Room, Settings, Tenant } from './types';
 
 export const bedLetters = (capacity: number) => Array.from({ length: capacity }, (_, i) => String.fromCharCode(65 + i));
 
@@ -16,3 +16,11 @@ export const placeName = (room: Room | undefined) => (!room ? 'Room –' : isPro
 
 /** "Room 101 · Bed A", or just "Shop 1". */
 export const placeOf = (room: Room | undefined, t: Pick<Tenant, 'bed'>) => (isProperty(room) ? placeName(room) : `${placeName(room)} · Bed ${t.bed}`);
+
+export const buildingIdOf = (room: Room | undefined) => room?.buildingId ?? 'main';
+export const buildingOf = (buildings: Building[], room: Room | undefined): Building =>
+  buildings.find((b) => b.id === buildingIdOf(room)) ?? buildings[0];
+
+/** Mansion rooms use the mansion's name. A shop or house uses the name of its building. */
+export const receiptName = (s: Pick<Settings, 'propertyName' | 'buildings'>, room: Room | undefined) =>
+  (isProperty(room) ? buildingOf(s.buildings, room).name : s.propertyName);

@@ -1,22 +1,25 @@
-import { onSnapshot, orderBy, query, where, type Query } from 'firebase/firestore';
-import { createContext, use, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { doc, onSnapshot, orderBy, query, where, writeBatch, type DocumentReference, type Query } from 'firebase/firestore';
+import { createContext, use, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AppState } from 'react-native';
 
 import { updateRentWidget } from '@/widget/rent-widget';
 
 import { useAuth } from './auth';
-import { isProperty } from './beds';
+import { buildingIdOf, isProperty } from './beds';
 import { withCycle } from './cycle';
 import { addMonths, formatDate, today } from './dates';
-import { col, settingsRef } from './db';
+import { col, publicRef, settingsRef } from './db';
+import { changes, contactAsTenant, placeAsRoom, toContact, toPlace, toPublic, type Contact, type Place } from './directory';
 import { friendlyError } from './errors';
+import { db } from './firebase';
 import { rentToCollect, upcomingRent } from './ledger';
 import { rupees } from './money';
 import { clearReminders, scheduleReminders } from './notifications';
 import { planReminders } from './reminders';
-import type { Expense, ISODate, Payment, Reading, Room, Settings, Tenant } from './types';
+import { isOffice } from './roles';
+import type { Building, Expense, ISODate, Payment, Reading, Room, Settings, Tenant } from './types';
 
-export const DEFAULT_SETTINGS: Settings = { propertyName: 'SP Mansion', ebRate: 8, remindDaysBefore: 3, remindHour: 9 };
+export const DEFAULT_SETTINGS: Settings = { propertyName: 'SP Mansion', buildings: [{ id: 'main', name: 'SP Mansion' }], ebRate: 8, remindDaysBefore: 3, remindHour: 9 };
 /** How many months the Money tab can look back. */
 export const HISTORY_MONTHS = 12;
 
@@ -88,48 +91,99 @@ function useToday(): ISODate {
   return now;
 }
 
-const byRoomNumber = (a: Room, b: Room) =>
-  Number(isProperty(a)) - Number(isProperty(b)) || a.floor - b.floor || a.number.localeCompare(b.number, undefined, { numeric: true });
+/** Building by building, floor by floor, with shops and houses after the rooms of their floor. */
+const byPlace = (buildings: Building[]) => {
+  const at = (r: Room) => buildings.findIndex((b) => b.id === buildingIdOf(r));
+  return (a: Room, b: Room) => at(a) - at(b) || a.floor - b.floor || Number(isProperty(a)) - Number(isProperty(b)) || byNumber(a, b);
+};
+const byNumber = (a: Room, b: Room) => a.number.localeCompare(b.number, undefined, { numeric: true });
 
 export function StoreProvider({ children }: { children: ReactNode }) {
-  const { status } = useAuth();
+  const auth = useAuth();
+  const { status } = auth;
   const signedIn = status === 'ready';
+  const office = auth.status === 'ready' && isOffice(auth.member.role);
   const lockedOut = status === 'signedOut' || status === 'noAccess';
   const now = useToday();
   const since = addMonths(now, 1 - HISTORY_MONTHS, 1);
-  const on = (key: string) => (signedIn ? key : null);
+  // Staff never ask for the full records: the rules would refuse, and the phone should not hold them.
+  const on = (key: string) => (office ? key : null);
 
   const rooms = useLive<Room>(on('rooms'), () => col.rooms);
   const tenants = useLive<Tenant>(on('tenants'), () => col.tenants);
   const payments = useLive<Payment>(on(`payments>${since}`), () => query(col.payments, where('date', '>=', since), orderBy('date', 'desc')));
   const expenses = useLive<Expense>(on(`expenses>${since}`), () => query(col.expenses, where('date', '>=', since), orderBy('date', 'desc')));
+  const contacts = useLive<Contact>(signedIn ? 'contacts' : null, () => col.contacts);
+  const places = useLive<Place>(signedIn ? 'places' : null, () => col.places);
+  const [shared, setShared] = useState<{ value: Partial<Settings>; done: boolean }>({ value: {}, done: false });
   const [saved, setSaved] = useState<{ value: Partial<Settings>; done: boolean }>({ value: {}, done: false });
 
   useEffect(() => {
-    if (!signedIn) return;
+    if (!office) return;
     return onSnapshot(settingsRef, (d) => setSaved({ value: d.data() ?? {}, done: true }), () => setSaved({ value: {}, done: true }));
+  }, [office]);
+  useEffect(() => {
+    if (!signedIn) return;
+    return onSnapshot(publicRef, (d) => setShared({ value: d.data() ?? {}, done: true }), () => setShared({ value: {}, done: true }));
   }, [signedIn]);
 
   const store = useMemo<Store>(() => {
-    const all = (tenants.rows ?? []).map(withCycle).sort((a, b) => a.name.localeCompare(b.name));
+    const values = office ? saved.value : shared.value;
+    const settings: Settings = { ...DEFAULT_SETTINGS, ...values };
+    // Before buildings could be named, the mansion and its building were the same thing.
+    if (!values.buildings?.length) settings.buildings = [{ id: 'main', name: settings.propertyName }];
+    const roomRows = office ? rooms.rows : places.rows?.map(placeAsRoom);
+    const people = office ? tenants.rows?.map(withCycle) : contacts.rows?.map(contactAsTenant);
+    const all = [...(people ?? [])].sort((a, b) => a.name.localeCompare(b.name));
     return {
-      ready: Boolean(rooms.rows && tenants.rows && payments.rows && expenses.rows && saved.done),
-      error: rooms.error ?? tenants.error ?? payments.error ?? expenses.error,
+      ready: Boolean(roomRows && people && (office ? payments.rows && expenses.rows && saved.done : shared.done)),
+      error: office ? rooms.error ?? tenants.error ?? payments.error ?? expenses.error : places.error ?? contacts.error,
       now,
-      rooms: [...(rooms.rows ?? [])].sort(byRoomNumber),
+      rooms: [...(roomRows ?? [])].sort(byPlace(settings.buildings)),
       tenants: all,
       active: all.filter((t) => t.status === 'active').sort((a, b) => a.bed.localeCompare(b.bed)),
       payments: [...(payments.rows ?? [])].sort(newest),
       expenses: [...(expenses.rows ?? [])].sort(newest),
-      settings: { ...DEFAULT_SETTINGS, ...saved.value },
+      settings,
     };
-  }, [rooms, tenants, payments, expenses, saved, now]);
+  }, [office, rooms, tenants, payments, expenses, saved, contacts, places, shared, now]);
+
+  // Keep the copies that staff read in step with the full records. Any owner's or manager's phone
+  // does this, so changes made elsewhere, and records from before staff existed, are covered too.
+  const syncFailed = useRef(false);
+  useEffect(() => {
+    if (!office || !store.ready || !contacts.rows || !places.rows || !shared.done || syncFailed.current) return;
+    const timer = setTimeout(() => {
+      const people = changes<Contact>(store.active, contacts.rows!, toContact);
+      const spots = changes<Place>(store.rooms, places.rows!, toPlace);
+      const jobs: ((b: ReturnType<typeof writeBatch>) => void)[] = [];
+      const plan = (at: (id: string) => DocumentReference, c: { save: { id: string }[]; drop: string[] }) => {
+        for (const { id, ...data } of c.save) jobs.push((b) => b.set(at(id), data));
+        for (const id of c.drop) jobs.push((b) => b.delete(at(id)));
+      };
+      plan((id) => doc(col.contacts, id), people);
+      plan((id) => doc(col.places, id), spots);
+      const general = toPublic(store.settings);
+      const before = shared.value.buildings && shared.value.propertyName ? toPublic(shared.value as Settings) : null;
+      if (JSON.stringify(general) !== JSON.stringify(before)) jobs.push((b) => b.set(publicRef, general));
+      for (let i = 0; i < jobs.length; i += 400) {
+        const batch = writeBatch(db);
+        for (const job of jobs.slice(i, i + 400)) job(batch);
+        // Retrying a refused write would loop, because the refusal itself changes the data.
+        batch.commit().catch((e) => {
+          syncFailed.current = true;
+          console.warn('Staff lists not updated', e);
+        });
+      }
+    }, 1000);
+    return () => clearTimeout(timer);
+  }, [office, store, contacts.rows, places.rows, shared]);
 
   // Reminders and the widget follow the data. Waiting a moment groups the first few snapshots.
   const { ready, active, rooms: roomList, settings } = store;
   useEffect(() => {
-    if (lockedOut) {
-      // Names must not linger on the phone of someone who lost access.
+    if (lockedOut || (signedIn && !office)) {
+      // Staff get no rent reminders, and names must not linger on the phone of someone who lost access.
       clearReminders().catch(() => {});
       updateRentWidget({ heading: 'Upcoming rent', total: 'Open Illam', rows: [] });
       return;
@@ -147,7 +201,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       });
     }, 800);
     return () => clearTimeout(timer);
-  }, [lockedOut, signedIn, ready, active, roomList, settings, now]);
+  }, [lockedOut, signedIn, office, ready, active, roomList, settings, now]);
 
   return <Context value={store}>{children}</Context>;
 }

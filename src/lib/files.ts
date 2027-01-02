@@ -74,8 +74,9 @@ function toBlob(uri: string): Promise<Blob> {
   });
 }
 
-export async function upload(tenantId: string, file: LocalFile): Promise<StoredFile> {
-  const path = `tenants/${tenantId}/${file.id}`;
+/** Faces are kept apart from ID proofs, because staff may see only the faces. */
+export async function upload(tenantId: string, file: LocalFile, folder: 'tenants' | 'photos' = 'tenants'): Promise<StoredFile> {
+  const path = `${folder}/${tenantId}/${file.id}`;
   const blob = await toBlob(file.uri);
   if (blob.size > MAX_BYTES) throw new Error(`${file.name} is larger than ${MAX_MB} MB.`);
   try {

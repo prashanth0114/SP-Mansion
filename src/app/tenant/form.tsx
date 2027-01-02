@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 import Animated, { FadeIn, FadeOut, LinearTransition } from 'react-native-reanimated';
 
-import { freeBeds, isProperty, placeName } from '@/lib/beds';
+import { buildingOf, freeBeds, isProperty, placeName, receiptName } from '@/lib/beds';
 import { digits } from '@/lib/contact';
 import { charge, dueChoices, nextDueDate, partDays, previousDueDate, shiftDue } from '@/lib/cycle';
 import { formatDate, monthKey, today } from '@/lib/dates';
@@ -14,7 +14,7 @@ import { useStore, useTenant } from '@/lib/store';
 import type { DocKind, IdType, ISODate, Payment, PayMethod, StoredFile, TenantDoc } from '@/lib/types';
 import { DateField } from '@/ui/date-field';
 import { METHODS } from '@/ui/entries';
-import { Choice, Field, Label, Toggle, useSave, type Option } from '@/ui/form';
+import { Choice, Field, Label, TickRow, Toggle, useSave, type Option } from '@/ui/form';
 import { Button, Card, Empty, goBack, IconButton, IconTile, Page, Row, Section, Txt } from '@/ui/kit';
 import { offerReceipt } from '@/ui/receipt';
 import { Avatar } from '@/ui/tenant-bits';
@@ -41,7 +41,7 @@ export default function TenantForm() {
   const startRoom = rooms.find((r) => r.id === (p.roomId ?? old?.roomId));
   const open = freeBeds(startRoom, active, p.id);
   const [f, setF] = useState({
-    name: old?.name ?? '', phone: old?.phone ?? '', organisation: old?.organisation ?? '', emergencyPhone: old?.emergencyPhone ?? '', notes: old?.notes ?? '',
+    name: old?.name ?? '', phone: old?.phone ?? '', organisation: old?.organisation ?? '', emergencyName: old?.emergencyName ?? '', emergencyPhone: old?.emergencyPhone ?? '', notes: old?.notes ?? '',
     rent: old ? String(old.rent) : startRoom?.defaultRent ? String(startRoom.defaultRent) : '', advance: old ? String(old.advance) : '',
     maintenance: old && !rejoin && old.maintenance ? String(old.maintenance) : '',
   });
@@ -53,7 +53,9 @@ export default function TenantForm() {
   /** Set only when picked by hand; otherwise it follows the joining date. */
   const [due, setDue] = useState<ISODate | null>(null);
   const [opened] = useState(old && !rejoin ? { joinDate: old.joinDate, cycleStart: old.cycleStart, nextDue: old.nextDue } : null);
-  const [paid, setPaid] = useState(true);
+  /** What they have handed over, item by item. */
+  const [got, setGot] = useState({ rent: true, advance: true, maintenance: true });
+  const tick = (k: keyof typeof got) => () => setGot((g) => ({ ...g, [k]: !g[k] }));
   const [method, setMethod] = useState<PayMethod>('upi');
   const [reminders, setReminders] = useState(old?.reminders ?? true);
   const [photo, setPhoto] = useState<LocalFile | null>(null);
@@ -72,7 +74,7 @@ export default function TenantForm() {
   const beds = freeBeds(place, active, p.id);
   const roomOptions = rooms
     .filter((r) => r.id === roomId || freeBeds(r, active, p.id).length > 0)
-    .map((r) => ({ value: r.id, label: isProperty(r) ? placeName(r) : r.number }));
+    .map((r) => ({ value: r.id, label: isProperty(r) && settings.buildings.length > 1 ? `${placeName(r)}, ${buildingOf(settings.buildings, r).name}` : r.number }));
 
   const chooseRoom = (next: string) => {
     const room = rooms.find((r) => r.id === next);
@@ -107,6 +109,7 @@ export default function TenantForm() {
   const advanceNow = parseAmount(f.advance) ?? 0;
   const maintenanceNow = parseAmount(f.maintenance) ?? 0;
   const onJoining = firstRent + advanceNow + maintenanceNow;
+  const received = (got.rent ? firstRent : 0) + (got.advance ? advanceNow : 0) + (got.maintenance ? maintenanceNow : 0);
   const second = nextDueDate(cycle, cycleStart);
   const choosePhoto = (pick: () => Promise<LocalFile[]>) => run(async () => {
     const [x] = await pick();
@@ -138,16 +141,16 @@ export default function TenantForm() {
 
     const id = p.id ?? newId();
     const input: TenantInput = {
-      name: f.name.trim(), phone: f.phone.trim(), organisation: f.organisation.trim(), emergencyPhone: f.emergencyPhone.trim(), notes: f.notes.trim(),
+      name: f.name.trim(), phone: f.phone.trim(), organisation: f.organisation.trim(), emergencyName: f.emergencyName.trim(), emergencyPhone: f.emergencyPhone.trim(), notes: f.notes.trim(),
       bed: bed!, roomId: roomId!, idType, rent: rent!, advance: advance!, maintenance: maintenance!, joinDate, cycleStart, nextDue, reminders,
     };
     const { cycleStart: _start, nextDue: _due, ...details } = input;
     const datesEdited = opened && (cycleStart !== opened.cycleStart || nextDue !== opened.nextDue);
-    let received: Payment[] = [];
+    let payments: Payment[] = [];
     const ok = await run(async () => {
       const sent: StoredFile[] = [];
       try {
-        const newPhoto = photo ? await upload(id, photo) : null;
+        const newPhoto = photo ? await upload(id, photo, 'photos') : null;
         if (newPhoto) sent.push(newPhoto);
         const newDocs: TenantDoc[] = [];
         for (const d of added) {
@@ -157,8 +160,8 @@ export default function TenantForm() {
         }
         const files = { photo: newPhoto ?? old?.photo ?? null, documents: [...kept, ...newDocs] };
         if (joining) {
-          const money = paid ? { rent: firstRent, advance: advance!, maintenance: maintenance! } : { rent: 0, advance: 0, maintenance: 0 };
-          received = await joinTenant(id, input, files, { ...money, method, roomNumber: place!.number }, rejoin);
+          const money = { rent: got.rent ? firstRent : 0, advance: got.advance ? advance! : 0, maintenance: got.maintenance ? maintenance! : 0 };
+          payments = await joinTenant(id, input, files, { ...money, method, roomNumber: place!.number, issuer: receiptName(settings, place) }, rejoin);
         } else await updateTenant(id, { ...details, ...files }, datesEdited ? { cycleStart, nextDue } : null);
       } catch (err) {
         await removeFiles(sent);
@@ -172,7 +175,7 @@ export default function TenantForm() {
     }, old ? 'Details saved' : `${input.name} added`);
     if (!ok) return;
     goBack();
-    offerReceipt(settings.propertyName, received, toast);
+    offerReceipt(settings.propertyName, payments, toast);
   };
 
   const title = rejoin ? 'Move back in' : old ? 'Edit person' : 'Add person';
@@ -196,7 +199,8 @@ export default function TenantForm() {
             placeholder={idType === 'college' ? 'Where they study' : 'Where they work'} />
         </>
       )}
-      <Field label="Emergency contact" value={f.emergencyPhone} onChangeText={put('emergencyPhone')} error={errors.emergencyPhone} keyboardType="phone-pad" placeholder="Parent or guardian, optional" />
+      <Field label="Emergency contact name" value={f.emergencyName} onChangeText={put('emergencyName')} autoCapitalize="words" placeholder="Parent or guardian, optional" />
+      <Field label="Emergency contact phone" value={f.emergencyPhone} onChangeText={put('emergencyPhone')} error={errors.emergencyPhone} keyboardType="phone-pad" placeholder="Optional" />
 
       <Section title="Place and rent" />
       <Label label="Room or property" error={errors.room} hint="Full rooms are hidden."><Choice scroll options={roomOptions} value={roomId} onChange={chooseRoom} /></Label>
@@ -211,23 +215,31 @@ export default function TenantForm() {
           <Choice options={dueOptions} value={nextDue} onChange={setDue} />
         </Label>
       ) : null}
-      {joining ? (
-        <Card style={{ marginBottom: 18, paddingVertical: 6 }}>
-          {firstRent > 0 ? <Row title="First month rent" sub={`From ${formatDate(cycleStart)}, one full month`} right={<Txt v="strong">{rupees(firstRent)}</Txt>} /> : null}
-          {advanceNow > 0 ? <Row title="Advance" right={<Txt v="strong">{rupees(advanceNow)}</Txt>} /> : null}
-          {maintenanceNow > 0 ? <Row title="Maintenance" right={<Txt v="strong">{rupees(maintenanceNow)}</Txt>} /> : null}
-          <Row title="To pay on joining" right={<Txt v="h2">{rupees(onJoining)}</Txt>} last={!firstRent} />
-          {firstRent > 0 ? (
-            <Row last title={`Then on ${formatDate(second)}`} right={<Txt v="strong">{rupees(charge(cycle, second))}</Txt>}
-              sub={partDays(cycle, second) ? `${partDays(cycle, second)} days left in the month. Full rent from ${formatDate(nextDueDate(cycle, second))}.` : 'Full rent on the 1st of every month.'} />
+      {joining && onJoining > 0 ? (
+        <>
+          <Label label="Paid on joining" hint="Tick what they have paid. Collect the rest later with Collect payment.">
+            <Card style={{ paddingVertical: 6 }}>
+              {firstRent > 0 ? <TickRow on={got.rent} onPress={tick('rent')} title="First month rent" sub={`From ${formatDate(cycleStart)}, one full month`} amount={rupees(firstRent)} /> : null}
+              {advanceNow > 0 ? <TickRow on={got.advance} onPress={tick('advance')} title="Advance" sub="Refundable" amount={rupees(advanceNow)} /> : null}
+              {maintenanceNow > 0 ? <TickRow on={got.maintenance} onPress={tick('maintenance')} title="Maintenance charge" sub="Not refundable" amount={rupees(maintenanceNow)} /> : null}
+              {advanceNow > 0 && maintenanceNow > 0 ? (
+                <Row title="Total advance" sub="Including maintenance charge" right={<Txt v="strong">{rupees(advanceNow + maintenanceNow)}</Txt>} />
+              ) : null}
+              <Row title="Total to pay" right={<Txt v="h2">{rupees(onJoining)}</Txt>} />
+              <Row last title={received === onJoining ? 'All received' : `Received ${rupees(received)}`}
+                right={received === onJoining ? undefined : <Txt v="strong" tone="bad">{rupees(onJoining - received)} left</Txt>} />
+            </Card>
+          </Label>
+          {received > 0 ? (
+            <Animated.View entering={FadeIn} exiting={FadeOut}><Label label="Received by"><Choice options={METHODS} value={method} onChange={setMethod} /></Label></Animated.View>
           ) : null}
-        </Card>
+        </>
       ) : null}
-      {onJoining > 0 && joining ? (
-        <Animated.View entering={FadeIn} exiting={FadeOut}>
-          <Toggle label={`${rupees(onJoining)} received`} hint="Turn off if they have not paid, or paid only part. Then use Collect payment." value={paid} onChange={setPaid} />
-          {paid ? <Label label="Received by"><Choice options={METHODS} value={method} onChange={setMethod} /></Label> : null}
-        </Animated.View>
+      {firstRent > 0 ? (
+        <Card style={{ marginBottom: 18, paddingVertical: 4 }}>
+          <Row last title={`Next rent on ${formatDate(second)}`} right={<Txt v="strong">{rupees(charge(cycle, second))}</Txt>}
+            sub={partDays(cycle, second) ? `${partDays(cycle, second)} days left in the month. Full rent from ${formatDate(nextDueDate(cycle, second))}.` : 'Full rent on the 1st of every month.'} />
+        </Card>
       ) : null}
       <Toggle label="Rent reminders" hint={settings.remindDaysBefore ? `${settings.remindDaysBefore} days before, on the day, and when late.` : 'On the day, and when late.'} value={reminders} onChange={setReminders} />
 
@@ -248,7 +260,7 @@ export default function TenantForm() {
             action={<IconButton icon="close" label={`Remove ${d.name}`} onPress={() => (isNew ? setAdded((a) => a.filter((x) => x.id !== d.id)) : setKept((a) => a.filter((x) => x.id !== d.id)))} />} />
         </Animated.View>
       ))}
-      <Txt v="small" tone="sub" style={{ marginVertical: 12 }}>Photos are made smaller before upload. PDFs can be up to {MAX_MB} MB. Only your staff can open them.</Txt>
+      <Txt v="small" tone="sub" style={{ marginVertical: 12 }}>Photos are made smaller before upload. PDFs can be up to {MAX_MB} MB. Staff cannot see them, only managers and owners.</Txt>
       <Field label="Notes" value={f.notes} onChangeText={put('notes')} multiline placeholder="Anything worth remembering" />
     </Page>
   );

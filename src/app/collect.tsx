@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { View } from 'react-native';
 import Animated, { FadeIn } from 'react-native-reanimated';
 
-import { placeName, placeOf } from '@/lib/beds';
+import { placeName, placeOf, receiptName } from '@/lib/beds';
 import { charge } from '@/lib/cycle';
 import { formatDate, relativeDue, today } from '@/lib/dates';
 import { addPayment } from '@/lib/db';
@@ -73,7 +73,7 @@ export default function Collect() {
     setError('');
     let saved: Payment | undefined;
     await run(async () => {
-      saved = await addPayment({ tenantId: t.id, roomNumber: placeAt(t.roomId)?.number ?? '–', type: kind, amount, date, method, note: note.trim() });
+      saved = await addPayment({ tenantId: t.id, roomNumber: placeAt(t.roomId)?.number ?? '–', type: kind, amount, date, method, note: note.trim(), issuer: receiptName(settings, placeAt(t.roomId)) });
     });
     if (!saved) return;
     goBack();

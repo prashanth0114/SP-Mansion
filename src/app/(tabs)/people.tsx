@@ -2,6 +2,7 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
 import { StyleSheet, TextInput, View } from 'react-native';
 
+import { useOffice } from '@/lib/auth';
 import { placeOf } from '@/lib/beds';
 import { digits } from '@/lib/contact';
 import { rentOwed } from '@/lib/ledger';
@@ -17,12 +18,13 @@ type Filter = 'active' | 'due' | 'vacated';
 
 export default function People() {
   const c = useColors();
+  const office = useOffice();
   const { tenants, rooms, now } = useStore();
   const params = useLocalSearchParams<{ filter?: Filter; at?: string }>();
   const [picked, setPicked] = useState<{ from?: string; value: Filter }>({ value: 'active' });
   const [text, setText] = useState('');
   // A link from Home chooses the filter once; tapping a chip then takes over.
-  const filter = params.filter && picked.from !== params.at ? params.filter : picked.value;
+  const filter = !office ? 'active' : params.filter && picked.from !== params.at ? params.filter : picked.value;
 
   const owes = (id: string) => {
     const t = tenants.find((x) => x.id === id)!;
@@ -45,16 +47,22 @@ export default function People() {
     (digits(q).length > 0 && digits(t.phone).includes(digits(q))));
 
   return (
-    <TabPage title="People" right={<IconButton icon="account-plus-outline" label="Add person" onPress={() => router.push('/tenant/form')} />}>
+    <TabPage title="People" right={office ? (
+      <View style={{ flexDirection: 'row', gap: 10 }}>
+        <IconButton icon="whatsapp" label="Message on WhatsApp" onPress={() => router.push({ pathname: '/message', params: { to: filter === 'due' ? 'owes' : 'all' } })} />
+        <IconButton icon="account-plus-outline" label="Add person" onPress={() => router.push('/tenant/form')} />
+      </View>
+    ) : undefined}>
       <View style={[s.search, { backgroundColor: c.card, borderColor: c.line }]}>
         <Icon name="magnify" color={c.sub} />
         <TextInput value={text} onChangeText={setText} placeholder="Name, phone, room or shop" placeholderTextColor={c.sub} accessibilityLabel="Search people"
           style={[{ flex: 1, minWidth: 0, height: 50, fontFamily: font.medium, fontSize: 16, color: c.ink }, { outlineStyle: 'none' } as object]} />
         {text ? <Press onPress={() => setText('')} accessibilityLabel="Clear search" hitSlop={10}><Icon name="close-circle" size={19} color={c.sub} /></Press> : null}
       </View>
-      <View style={{ marginVertical: 14 }}><Choice scroll options={options} value={filter} onChange={(value) => setPicked({ from: params.at, value })} /></View>
+      {!office ? <View style={{ height: 14 }} /> : <View style={{ marginVertical: 14 }}><Choice scroll options={options} value={filter} onChange={(value) => setPicked({ from: params.at, value })} /></View>}
       {list.length === 0 ? (
         q ? <Empty icon="account-search-outline" title="No match" text={`Nobody here matches “${text.trim()}”.`} />
+          : !office ? <Empty icon="account-outline" title="Nobody added yet" text="People appear here once they are added." />
           : filter === 'active' ? <Empty icon="account-plus-outline" title="Nobody added yet" text="Add a person with their room, rent, photo and ID proofs." action="Add person" onAction={() => router.push('/tenant/form')} />
           : filter === 'due' ? <Empty icon="check" title="All settled" text="Nobody owes anything right now." />
           : <Empty icon="door-open" title="No one has vacated" text="People you mark as vacated stay here with their records." />
@@ -67,10 +75,10 @@ export default function People() {
                 <Txt v="strong" numberOfLines={1}>{t.name}</Txt>
                 <Txt v="small" tone="sub" numberOfLines={1}>{placeOf(rooms.find((r) => r.id === t.roomId), t)}{t.organisation ? ` · ${t.organisation}` : ''}</Txt>
               </View>
-              <View style={{ alignItems: 'flex-end', gap: 5 }}>
+              {office ? <View style={{ alignItems: 'flex-end', gap: 5 }}>
                 <Txt v="strong">{rupees(filter === 'due' ? owes(t.id) : t.rent)}</Txt>
                 <RentPill tenant={t} now={now} />
-              </View>
+              </View> : <Icon name="chevron-right" color={c.sub} />}
             </Card>
           </Press>
         </Rise>

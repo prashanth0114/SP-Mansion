@@ -4,9 +4,11 @@ import { useEffect } from 'react';
 import { StyleSheet, View } from 'react-native';
 import Animated, { cancelAnimation, useAnimatedStyle, useReducedMotion, useSharedValue, withDelay, withRepeat, withSequence, withTiming } from 'react-native-reanimated';
 
+import { placeName } from '@/lib/beds';
 import type { Room, Tenant } from '@/lib/types';
 
-import { Press, Txt } from './kit';
+import { Icon, Press, Txt, type IconName } from './kit';
+import { KIND, KIND_ORDER } from './place';
 import { alarm, lamp, night } from './theme';
 
 export const floorName = (f: number) => (f === 0 ? 'Ground floor' : `Floor ${f}`);
@@ -56,6 +58,7 @@ export function RoomWindow({ capacity, states, width = 54, index = 0 }: { capaci
 
 const STARS = [[8, 18, 2], [19, 44, 3], [31, 14, 2], [46, 30, 2], [58, 12, 3], [69, 40, 2], [81, 20, 2], [92, 36, 3]];
 
+/** One building: its name, then each floor from the top down, and on each floor the mansion, shops, houses and others. */
 export function Facade({ name, rooms, tenants, lateIds }: { name: string; rooms: Room[]; tenants: Tenant[]; lateIds: Set<string> }) {
   const floors = [...new Set(rooms.map((r) => r.floor))].sort((a, b) => b - a);
   let index = 0;
@@ -72,24 +75,45 @@ export function Facade({ name, rooms, tenants, lateIds }: { name: string; rooms:
       <View style={s.wall}>
         {floors.map((f) => (
           <View key={f} style={s.floor}>
-            <Txt v="small" color={night.dim}>{floorName(f)}</Txt>
-            <View style={s.windows}>
-              {rooms.filter((r) => r.floor === f).map((room) => {
-                const living = tenants.filter((t) => t.roomId === room.id);
-                const states = living.map<PaneState>((t) => (lateIds.has(t.id) ? 'late' : 'lit'));
-                const late = states.filter((x) => x === 'late').length;
-                return (
-                  <Press key={room.id} style={s.window} onPress={() => router.push({ pathname: '/room/[id]', params: { id: room.id } })}
-                    accessibilityLabel={`Room ${room.number}, ${living.length} of ${room.capacity} beds taken${late ? `, ${late} late on rent` : ''}`}>
-                    <RoomWindow capacity={room.capacity} states={states} width={size} index={index++} />
-                    <Txt v="small" color={night.text}>{room.number}</Txt>
-                  </Press>
-                );
-              })}
-            </View>
+            <Txt v="strong" color={night.text}>{floorName(f)}</Txt>
+            {KIND_ORDER.map((kind) => {
+              const here = rooms.filter((r) => r.floor === f && (r.kind ?? 'room') === kind);
+              return here.length === 0 ? null : (
+                <View key={kind} style={{ gap: 8 }}>
+                  <Txt v="small" color={night.dim}>{KIND[kind].group}</Txt>
+                  <View style={s.windows}>
+                    {here.map((room) => {
+                      const living = tenants.filter((t) => t.roomId === room.id);
+                      const states = living.map<PaneState>((t) => (lateIds.has(t.id) ? 'late' : 'lit'));
+                      const late = states.filter((x) => x === 'late').length;
+                      const taken = kind === 'room' ? `${living.length} of ${room.capacity} beds taken` : living.length ? 'rented' : 'vacant';
+                      return (
+                        <Press key={room.id} style={[s.window, { maxWidth: size + 34 }]} onPress={() => router.push({ pathname: '/room/[id]', params: { id: room.id } })}
+                          accessibilityLabel={`${placeName(room)}, ${taken}${late ? `, ${late} late on rent` : ''}`}>
+                          {kind === 'room'
+                            ? <RoomWindow capacity={room.capacity} states={states} width={size} index={index++} />
+                            : <ShopFront state={states[0] ?? 'dark'} icon={KIND[kind].icon} width={size} index={index++} />}
+                          <Txt v="small" color={night.text} numberOfLines={1}>{room.number}</Txt>
+                        </Press>
+                      );
+                    })}
+                  </View>
+                </View>
+              );
+            })}
           </View>
         ))}
       </View>
+    </View>
+  );
+}
+
+/** Shops and houses are let whole, so they get one square pane with a sign instead of beds. */
+function ShopFront({ state, icon, width, index }: { state: PaneState; icon: IconName; width: number; index: number }) {
+  return (
+    <View style={[s.frame, { width, height: width * 0.86 }]}>
+      <Pane state={state} delay={250 + index * 55} />
+      <View style={s.shopSign}><Icon name={icon} size={width * 0.42} color={state === 'dark' ? night.dim : '#1B1300'} /></View>
     </View>
   );
 }
@@ -104,6 +128,7 @@ const s = StyleSheet.create({
   windows: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', columnGap: 14, rowGap: 12 },
   window: { alignItems: 'center', gap: 4 },
   frame: { borderRadius: 6, overflow: 'hidden', backgroundColor: night.line, padding: 3, gap: 3 },
+  shopSign: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center' },
   paneRow: { flex: 1, flexDirection: 'row', gap: 3 },
   pane: { flex: 1, backgroundColor: night.pane, overflow: 'hidden' },
 });

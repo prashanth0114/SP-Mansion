@@ -5,26 +5,34 @@ import { formatDate } from '@/lib/dates';
 import { deleteReading, deleteRoom } from '@/lib/db';
 import { rentOwed } from '@/lib/ledger';
 import { rupees } from '@/lib/money';
-import { useMember } from '@/lib/auth';
+import { useBoss, useOffice } from '@/lib/auth';
 import { useRoom, useRoomReadings, useStore } from '@/lib/store';
-import { bedLetters, isProperty, placeName } from '@/lib/beds';
+import { bedLetters, buildingOf, isProperty, placeName } from '@/lib/beds';
+import type { Room } from '@/lib/types';
 import { confirm } from '@/ui/confirm';
 import { floorName, RoomWindow, type PaneState } from '@/ui/facade';
 import { useSave } from '@/ui/form';
 import { Button, Card, Empty, goBack, IconButton, IconTile, Page, Rise, Row, Section, Txt } from '@/ui/kit';
+import { StaffRoom } from '@/ui/staff-view';
 import { KIND } from '@/ui/place';
 import { Avatar, RentPill } from '@/ui/tenant-bits';
 import { useColors } from '@/ui/theme';
 
 export default function RoomScreen() {
-  const c = useColors();
   const { id } = useLocalSearchParams<{ id: string }>();
   const room = useRoom(id);
-  const { active, now } = useStore();
-  const readings = useRoomReadings(id);
-  const { role } = useMember();
-  const { run } = useSave();
+  const office = useOffice();
   if (!room) return <Page title="Room"><Empty icon="door" title="Room not found" text="It may have been deleted." /></Page>;
+  return office ? <FullRoom room={room} /> : <StaffRoom room={room} />;
+}
+
+function FullRoom({ room }: { room: Room }) {
+  const c = useColors();
+  const { id } = room;
+  const { active, now, settings } = useStore();
+  const readings = useRoomReadings(id);
+  const boss = useBoss();
+  const { run } = useSave();
 
   const living = active.filter((t) => t.roomId === id);
   const states = living.map<PaneState>((t) => (t.nextDue < now && rentOwed(t, now) > 0 ? 'late' : 'lit'));
@@ -38,7 +46,8 @@ export default function RoomScreen() {
           {property ? <IconTile icon={KIND[room.kind!].icon} /> : <RoomWindow capacity={room.capacity} states={states} width={84} />}
           <View style={{ flex: 1, gap: 2 }}>
             <Txt v="h2">{property ? (living.length ? 'Rented' : 'Vacant') : `${living.length} of ${room.capacity} beds taken`}</Txt>
-            <Txt tone="sub">{property ? KIND[room.kind!].label : floorName(room.floor)}</Txt>
+            <Txt tone="sub">{[property ? KIND[room.kind!].label : '', floorName(room.floor)].filter(Boolean).join(' · ')}</Txt>
+            <Txt tone="sub">{buildingOf(settings.buildings, room).name}</Txt>
             <Txt tone="sub">{rupees(property && !living.length ? room.defaultRent : living.reduce((n, t) => n + t.rent, 0))} rent a month</Txt>
             {room.notes ? <Txt v="small" tone="sub">{room.notes}</Txt> : null}
           </View>
@@ -81,7 +90,7 @@ export default function RoomScreen() {
         ) : null}
       </Card>
 
-      {role === 'owner' && living.length === 0 ? (
+      {boss && living.length === 0 ? (
         <Button kind="danger" label={property ? 'Delete property' : 'Delete room'} icon="trash-can-outline" style={{ marginTop: 26 }} onPress={() => confirm({
           title: `Delete ${placeName(room)}?`, message: 'Past payments and vacated people are kept.', action: 'Delete',
           onConfirm: async () => { if (await run(() => deleteRoom(id), 'Deleted')) goBack(); },

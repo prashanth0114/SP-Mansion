@@ -7,7 +7,7 @@ import { withCycle } from './cycle';
 import { today } from './dates';
 import { db } from './firebase';
 import { advanceChange, applyRent, reverseRent, splitBill, type RentChange } from './ledger';
-import type { Expense, ISODate, Member, Payment, PayMethod, Reading, Room, Settings, StoredFile, Tenant, TenantDoc } from './types';
+import type { Expense, ISODate, Payment, PayMethod, Reading, Role, Room, Settings, StoredFile, Tenant, TenantDoc } from './types';
 
 export const col = {
   rooms: collection(db, 'rooms'),
@@ -16,8 +16,11 @@ export const col = {
   expenses: collection(db, 'expenses'),
   readings: collection(db, 'readings'),
   members: collection(db, 'members'),
+  contacts: collection(db, 'contacts'),
+  places: collection(db, 'places'),
 };
 export const settingsRef = doc(db, 'settings', 'app');
+export const publicRef = doc(db, 'settings', 'public');
 export const memberRef = (email: string) => doc(db, 'members', email.toLowerCase());
 export const newId = () => doc(col.tenants).id;
 
@@ -56,7 +59,7 @@ export type TenantInput = Omit<
 >;
 
 /** What was handed over on joining. Each amount becomes its own payment entry. */
-export type Joining = { rent: number; advance: number; maintenance: number; method: PayMethod; roomNumber: string };
+export type Joining = { rent: number; advance: number; maintenance: number; method: PayMethod; roomNumber: string; issuer: string };
 
 /** Adds the person, or moves a past one back in, and records what they paid, all in one step. */
 export async function joinTenant(
@@ -91,7 +94,7 @@ export async function joinTenant(
       const payRef = doc(col.payments);
       const payment: Omit<Payment, 'id'> = {
         tenantId: id, tenantName: input.name, roomNumber: joining.roomNumber, type, amount: joining[type], date,
-        method: joining.method, note: '', monthsCovered: 0, creditChange: 0, createdAt,
+        method: joining.method, note: '', issuer: joining.issuer, monthsCovered: 0, creditChange: 0, createdAt,
         ...(type === 'rent' && change ? rentEntry(start, change) : {}),
       };
       tx.set(payRef, payment);
@@ -146,7 +149,7 @@ type RentEntry = Pick<Payment, 'monthsCovered' | 'creditChange' | 'dueBefore' | 
 const rentEntry = (t: Pick<Tenant, 'nextDue'>, c: RentChange): RentEntry =>
   ({ monthsCovered: c.monthsCovered, creditChange: c.creditChange, dueBefore: t.nextDue, rentFor: c.rentFor });
 
-export type PaymentInput = Pick<Payment, 'tenantId' | 'roomNumber' | 'type' | 'amount' | 'date' | 'method' | 'note'>;
+export type PaymentInput = Pick<Payment, 'tenantId' | 'roomNumber' | 'type' | 'amount' | 'date' | 'method' | 'note' | 'issuer'>;
 
 export async function addPayment(input: PaymentInput): Promise<Payment> {
   return runTransaction(db, async (tx) => {
@@ -233,6 +236,10 @@ export async function saveExpense(id: string | null, input: Omit<Expense, 'id'>)
   await set(id ? doc(col.expenses, id) : doc(col.expenses), input);
 }
 export const deleteExpense = (id: string) => remove(doc(col.expenses, id));
-export const saveSettings = (s: Settings) => set(settingsRef, s);
-export const addMember = (email: string, role: Member['role']) => set(memberRef(email), { role });
-export const removeMember = (email: string) => remove(memberRef(email));
+export const saveSettings = (s: Settings) => write((tx) => tx.set(settingsRef, s, { merge: true }));
+export const setRole = (email: string, role: Role) => write((tx) => tx.set(memberRef(email), { role }, { merge: true }));
+/** First sign-in. An entry that already exists, such as a blocked one, is left alone. */
+export const joinAsStaff = (email: string, name: string) => runTransaction(db, async (tx) => {
+  const ref = memberRef(email);
+  if (!(await tx.get(ref)).exists()) tx.set(ref, { role: 'staff', name: name.slice(0, 100) });
+});

@@ -2,10 +2,11 @@ import { GoogleAuthProvider, onAuthStateChanged, signInWithCredential, signOut a
 import { onSnapshot } from 'firebase/firestore';
 import { createContext, use, useEffect, useState, type ReactNode } from 'react';
 
-import { memberRef } from './db';
+import { joinAsStaff, memberRef } from './db';
 import { auth, emulatorHost, isConfigured } from './firebase';
 import { googleSignIn, googleSignOut } from './google';
 import { clearReminders } from './notifications';
+import { isBoss, isOffice } from './roles';
 import type { Member } from './types';
 
 export type AuthState =
@@ -17,8 +18,10 @@ const Context = createContext<AuthState>({ status: 'loading' });
 export const useAuth = () => use(Context);
 export function useMember(): Member {
   const a = use(Context);
-  return a.status === 'ready' ? a.member : { email: '', role: 'manager' };
+  return a.status === 'ready' ? a.member : { email: '', role: 'staff' };
 }
+export const useOffice = () => isOffice(useMember().role);
+export const useBoss = () => isBoss(useMember().role);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<AuthState>({ status: isConfigured ? 'loading' : 'unconfigured' });
@@ -37,10 +40,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         memberRef(email),
         (snap) => {
           if (snap.exists()) {
-            const role = snap.data().role === 'owner' ? 'owner' : 'manager';
+            const role = (snap.data().role ?? 'staff') as Member['role'];
+            if (role === 'blocked') return setState({ status: 'noAccess', email });
             setState({ status: 'ready', member: { email, role }, name: user.displayName ?? email });
           } else if (!snap.metadata.fromCache) {
-            setState({ status: 'noAccess', email });
+            // New here: join as staff. This listener then fires again with the new entry.
+            joinAsStaff(email, user.displayName ?? '').catch(() => setState({ status: 'noAccess', email }));
           }
         },
         () => setState({ status: 'noAccess', email }),

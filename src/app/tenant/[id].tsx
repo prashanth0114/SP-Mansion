@@ -3,7 +3,7 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
 import { Linking, Modal, StyleSheet, View } from 'react-native';
 
-import { useMember } from '@/lib/auth';
+import { useBoss, useOffice } from '@/lib/auth';
 import { isProperty, placeOf } from '@/lib/beds';
 import { call, rentMessage, whatsApp } from '@/lib/contact';
 import { describeMonth, partDays } from '@/lib/cycle';
@@ -13,27 +13,35 @@ import { fileUrl, removeFiles } from '@/lib/files';
 import { rentOwed, rentToCollect } from '@/lib/ledger';
 import { rupees } from '@/lib/money';
 import { useRoom, useStore, useTenant, useTenantPayments } from '@/lib/store';
-import type { StoredFile } from '@/lib/types';
+import type { StoredFile, Tenant } from '@/lib/types';
 import { confirm } from '@/ui/confirm';
 import { PaymentRow } from '@/ui/entries';
 import { useSave } from '@/ui/form';
 import { Button, Card, CountUp, Empty, goBack, Icon, IconButton, IconTile, Page, Press, Rise, Row, Section, Txt, type IconName } from '@/ui/kit';
+import { StaffPerson } from '@/ui/staff-view';
 import { Avatar, RentPill } from '@/ui/tenant-bits';
 import { useColors } from '@/ui/theme';
 
 import { docLabel } from './form';
 
 export default function TenantScreen() {
-  const c = useColors();
   const { id } = useLocalSearchParams<{ id: string }>();
   const t = useTenant(id);
   const room = useRoom(t?.roomId);
+  const office = useOffice();
+  if (!t) return <Page title="Person"><Empty icon="account-outline" title="Person not found" text="They may have been deleted." /></Page>;
+  return office ? <FullPerson t={t} /> : <StaffPerson t={t} room={room} />;
+}
+
+function FullPerson({ t }: { t: Tenant }) {
+  const c = useColors();
+  const { id } = t;
+  const room = useRoom(t.roomId);
   const { now, settings } = useStore();
-  const { role } = useMember();
+  const boss = useBoss();
   const payments = useTenantPayments(id);
   const { run } = useSave();
   const [viewing, setViewing] = useState<string | null>(null);
-  if (!t) return <Page title="Person"><Empty icon="account-outline" title="Person not found" text="They may have been deleted." /></Page>;
 
   const living = t.status === 'active';
   const owed = rentOwed(t, now);
@@ -76,17 +84,20 @@ export default function TenantScreen() {
       <Section title="Details" />
       <Card style={{ paddingVertical: 4 }}>
         <Fact label="Phone" value={t.phone} />
-        {t.emergencyPhone ? <Fact label="Emergency contact" value={t.emergencyPhone} /> : null}
+        {t.emergencyPhone ? <Fact label="Emergency contact" value={[t.emergencyName, t.emergencyPhone].filter(Boolean).join('\n')} /> : null}
         {isProperty(room) && !t.organisation ? null : <Fact label={isProperty(room) ? 'Business' : t.idType === 'college' ? 'College' : 'Company'} value={t.organisation || 'Not given'} />}
         <Fact label="Monthly rent" value={rupees(t.rent)} />
         <Fact label="Advance" value={t.advanceHeld === t.advance ? rupees(t.advance) : `${rupees(t.advanceHeld)} held of ${rupees(t.advance)}`} />
-        {t.maintenance > 0 ? <Fact label="Maintenance" value={rupees(t.maintenance)} /> : null}
+        {t.maintenance > 0 ? <Fact label="Maintenance charge" value={rupees(t.maintenance)} /> : null}
+        {t.maintenance > 0 ? <Fact label="Total advance, including maintenance" value={rupees(t.advance + t.maintenance)} /> : null}
         <Fact label="Joined" value={formatDate(t.joinDate)} />
         {t.vacatedDate ? <Fact label="Vacated" value={formatDate(t.vacatedDate)} /> : null}
-        <Fact label="Reminders" value={t.reminders ? 'On' : 'Off'} last={!t.notes} />
-        {t.notes ? <Txt tone="sub" style={{ paddingVertical: 12 }}>{t.notes}</Txt> : null}
+        <Fact label="Reminders" value={t.reminders ? 'On' : 'Off'} last />
       </Card>
       {living && t.advanceHeld < t.advance ? <Button kind="quiet" icon="safe" label={`Collect ${rupees(t.advance - t.advanceHeld)} advance`} style={{ marginTop: 10 }} onPress={() => collect('advance')} /> : null}
+
+      <Section title="Notes" action="Edit" onAction={() => router.push({ pathname: '/tenant/form', params: { id } })} />
+      <Card><Txt tone={t.notes ? 'ink' : 'sub'} selectable>{t.notes || 'No notes.'}</Txt></Card>
 
       <Section title="ID proofs" action="Add" onAction={() => router.push({ pathname: '/tenant/form', params: { id } })} />
       <Card style={{ paddingVertical: 4 }}>
@@ -105,7 +116,7 @@ export default function TenantScreen() {
       <View style={{ gap: 10, marginTop: 28 }}>
         {living ? <Button kind="danger" icon="door-open" label={isProperty(room) ? `Vacate ${room!.number}` : 'Vacate room'} onPress={() => router.push({ pathname: '/vacate', params: { tenantId: id } })} />
           : <Button kind="quiet" icon="door-closed" label="Move back in" onPress={() => router.push({ pathname: '/tenant/form', params: { id, rejoin: '1' } })} />}
-        {!living && role === 'owner' ? (
+        {!living && boss ? (
           <Button kind="danger" icon="trash-can-outline" label="Delete person and documents" onPress={() => confirm({
             title: `Delete ${t.name}?`, message: 'Their details, photo and ID proofs are erased for good. Payment entries stay in your accounts.', action: 'Delete',
             onConfirm: async () => {

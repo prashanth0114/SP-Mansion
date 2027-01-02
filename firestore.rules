@@ -8,56 +8,88 @@ service cloud.firestore {
     function signedIn() {
       return request.auth != null && request.auth.token.email_verified == true;
     }
-    function member() {
-      return get(/databases/$(database)/documents/members/$(email())).data;
+    function role() {
+      return get(/databases/$(database)/documents/members/$(email())).data.role;
     }
-    // Only people listed in /members can see anything.
+    // Everyone who joined and was not removed. They see names, phones and rooms, never money.
     function isStaff() {
-      return signedIn() && exists(/databases/$(database)/documents/members/$(email()));
+      return signedIn() && role() in ['owner', 'coowner', 'manager', 'staff'];
+    }
+    // Runs the day to day: rent, payments, ID proofs.
+    function isOffice() {
+      return signedIn() && role() in ['owner', 'coowner', 'manager'];
+    }
+    function isBoss() {
+      return signedIn() && role() in ['owner', 'coowner'];
     }
     function isOwner() {
-      return isStaff() && member().role == 'owner';
+      return signedIn() && role() == 'owner';
     }
 
     match /members/{memberEmail} {
-      allow get: if signedIn() && (memberEmail == email() || isOwner());
-      allow list: if isOwner();
-      // Owners cannot change or remove themselves, so the app always keeps an owner.
-      allow create, update: if isOwner() && memberEmail != email()
-        && request.resource.data.keys().hasOnly(['role'])
-        && request.resource.data.role in ['owner', 'manager'];
+      function tidy() {
+        return request.resource.data.keys().hasOnly(['role', 'name'])
+          && request.resource.data.get('name', '') is string
+          && request.resource.data.get('name', '').size() <= 100;
+      }
+      allow get: if signedIn() && (memberEmail == email() || isBoss());
+      allow list: if isBoss();
+      // Anyone with a Google account may join, but only as staff. Someone who was removed keeps
+      // an entry with the role 'blocked', so they cannot join again.
+      allow create: if tidy() && signedIn() && (
+        (memberEmail == email() && request.resource.data.role == 'staff')
+        || (memberEmail != email() && isOwner() && request.resource.data.role in ['owner', 'coowner', 'manager', 'staff', 'blocked'])
+        || (memberEmail != email() && isBoss() && request.resource.data.role in ['coowner', 'manager', 'staff', 'blocked']));
+      // Nobody changes their own role, so the app always keeps an owner. Co-owners cannot touch owners.
+      allow update: if tidy() && memberEmail != email() && (
+        (isOwner() && request.resource.data.role in ['owner', 'coowner', 'manager', 'staff', 'blocked'])
+        || (isBoss() && resource.data.role != 'owner' && request.resource.data.role in ['coowner', 'manager', 'staff', 'blocked']));
       allow delete: if isOwner() && memberEmail != email();
     }
 
-    match /settings/{id} {
+    // The copies staff read. Phones of owners and managers keep them up to date.
+    match /contacts/{id} {
       allow read: if isStaff();
-      allow write: if isOwner();
+      allow write: if isOffice();
+    }
+    match /places/{id} {
+      allow read: if isStaff();
+      allow write: if isOffice();
+    }
+    match /settings/public {
+      allow get: if isStaff();
+      allow write: if isOffice();
+    }
+
+    match /settings/app {
+      allow get: if isOffice();
+      allow write: if isBoss();
     }
 
     match /tenants/{id} {
-      allow read, create: if isStaff();
-      allow update: if isStaff() && request.resource.data.rent is number && request.resource.data.rent >= 0;
-      allow delete: if isOwner();
+      allow read, create: if isOffice();
+      allow update: if isOffice() && request.resource.data.rent is number && request.resource.data.rent >= 0;
+      allow delete: if isBoss();
     }
 
     match /rooms/{id} {
-      allow read, create, update: if isStaff();
-      allow delete: if isOwner();
+      allow read, create, update: if isOffice();
+      allow delete: if isBoss();
     }
 
     match /payments/{id} {
-      allow read, delete: if isStaff();
+      allow read, delete: if isOffice();
       // A payment is never edited: delete it and record it again.
-      allow create: if isStaff() && request.resource.data.amount is number && request.resource.data.amount > 0;
+      allow create: if isOffice() && request.resource.data.amount is number && request.resource.data.amount > 0;
     }
 
     match /expenses/{id} {
-      allow read, delete: if isStaff();
-      allow create, update: if isStaff() && request.resource.data.amount is number && request.resource.data.amount > 0;
+      allow read, delete: if isOffice();
+      allow create, update: if isOffice() && request.resource.data.amount is number && request.resource.data.amount > 0;
     }
 
     match /readings/{id} {
-      allow read, create, delete: if isStaff();
+      allow read, create, delete: if isOffice();
     }
   }
 }

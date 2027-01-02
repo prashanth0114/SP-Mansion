@@ -6,6 +6,8 @@ import { Modal, Pressable, StyleSheet, View } from 'react-native';
 import Animated, { FadeIn, FadeInDown, SlideInDown, useAnimatedStyle, useDerivedValue, withSpring } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { useOffice } from '@/lib/auth';
+
 import { Icon, IconTile, Press, tap, Txt, type IconName } from './kit';
 import { lamp, night, useColors } from './theme';
 
@@ -20,8 +22,8 @@ const ACTIONS: { label: string; sub: string; icon: IconName; href: Href }[] = [
   { label: 'Add person', sub: 'Room, rent, photo and ID proofs', icon: 'account-plus-outline', href: '/tenant/form' },
   { label: 'EB reading', sub: 'Work out the bill and split it', icon: 'flash-outline', href: '/reading' },
   { label: 'Add expense', sub: 'Repairs, salary, water and more', icon: 'receipt-text-outline', href: '/expense' },
-  { label: 'Add room', sub: 'Number, beds and EB meter', icon: 'door', href: '/room/form' },
-  { label: 'Add shop or house', sub: 'One tenant, one rent, own EB meter', icon: 'storefront-outline', href: '/room/form?kind=shop' },
+  { label: 'Add property', sub: 'Mansion room, shop, house or other', icon: 'door', href: '/room/form' },
+  { label: 'WhatsApp message', sub: 'To everyone, a floor, or who owes rent', icon: 'whatsapp', href: '/message' },
 ];
 
 /** Room to leave at the end of a tab's scrolling content. */
@@ -31,8 +33,11 @@ export function TabBar({ state, navigateToTab }: BottomTabBarProps) {
   const inset = useSafeAreaInsets();
   const [width, setWidth] = useState(0);
   const [open, setOpen] = useState(false);
-  const slot = TABS[state.routes[state.index].name]?.slot ?? 0;
-  const cell = width / 5;
+  const office = useOffice();
+  // Staff have three tabs and no add button, so the last one moves up a place.
+  const slotOf = (name: string) => (office || name !== 'people' ? TABS[name]?.slot ?? 0 : 2);
+  const slot = slotOf(state.routes[state.index].name);
+  const cell = width / (office ? 5 : 3);
   const x = useDerivedValue(() => withSpring(slot * cell, { damping: 17, stiffness: 190 }));
   const light = useAnimatedStyle(() => ({ transform: [{ translateX: x.get() }] }));
 
@@ -40,7 +45,7 @@ export function TabBar({ state, navigateToTab }: BottomTabBarProps) {
     const route = state.routes.find((r) => r.name === name);
     if (!route) return null;
     const t = TABS[name];
-    const on = t.slot === slot;
+    const on = slotOf(name) === slot;
     return (
       <Press key={name} style={s.tab} accessibilityRole="tab" accessibilityLabel={t.label} accessibilityState={{ selected: on }} onPress={() => navigateToTab(route.key)}>
         <Icon name={on ? t.on : t.off} size={24} color={on ? lamp.base : night.dim} />
@@ -60,14 +65,16 @@ export function TabBar({ state, navigateToTab }: BottomTabBarProps) {
         ) : null}
         {tab('index')}
         {tab('rooms')}
-        <View style={s.tab}>
-          <Press onPress={() => setOpen(true)} accessibilityLabel="Add" style={s.plus}>
-            <LinearGradient colors={[lamp.top, lamp.deep]} style={StyleSheet.absoluteFill} />
-            <Icon name="plus" size={28} color="#1B1300" />
-          </Press>
-        </View>
+        {office ? (
+          <View style={s.tab}>
+            <Press onPress={() => setOpen(true)} accessibilityLabel="Add" style={s.plus}>
+              <LinearGradient colors={[lamp.top, lamp.deep]} style={StyleSheet.absoluteFill} />
+              <Icon name="plus" size={28} color="#1B1300" />
+            </Press>
+          </View>
+        ) : null}
         {tab('people')}
-        {tab('accounts')}
+        {office ? tab('accounts') : null}
       </View>
       <QuickAdd open={open} close={() => setOpen(false)} />
     </View>

@@ -4,11 +4,12 @@ import { StatusBar } from 'expo-status-bar';
 import { StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { useAuth } from '@/lib/auth';
-import { isProperty, placeName } from '@/lib/beds';
+import { useAuth, useMember, useOffice } from '@/lib/auth';
+import { buildingIdOf, placeName } from '@/lib/beds';
 import { monthKey, monthLong, relativeDue } from '@/lib/dates';
 import { monthTotals, rentOwed, rentToCollect, upcomingRent } from '@/lib/ledger';
 import { rupees } from '@/lib/money';
+import { ROLE_LABEL } from '@/lib/roles';
 import { useStore } from '@/lib/store';
 import { Facade } from '@/ui/facade';
 import { Button, Card, CountUp, Empty, IconButton, Press, Rise, Row, Section, Txt } from '@/ui/kit';
@@ -20,6 +21,8 @@ export default function Home() {
   const c = useColors();
   const inset = useSafeAreaInsets();
   const auth = useAuth();
+  const { role } = useMember();
+  const office = useOffice();
   const { ready, rooms, active, payments, expenses, settings, now } = useStore();
 
   const month = monthKey(now);
@@ -28,10 +31,8 @@ export default function Home() {
   const upcoming = upcomingRent(active, now);
   const toCollect = upcoming.reduce((n, t) => n + rentToCollect(t, now), 0);
   const ebDue = active.filter((t) => t.ebDue > 0);
-  const hostel = rooms.filter((r) => !isProperty(r));
-  const inHostel = active.filter((t) => hostel.some((r) => r.id === t.roomId)).length;
-  const beds = hostel.reduce((n, r) => n + r.capacity, 0);
-  const first = auth.status === 'ready' ? auth.name.split(' ')[0] : '';
+  const buildings = settings.buildings.map((b) => ({ ...b, rooms: rooms.filter((r) => buildingIdOf(r) === b.id) })).filter((b) => b.rooms.length > 0);
+  const name = auth.status === 'ready' ? auth.name : '';
 
   const sky = (
     <LinearGradient colors={[night.sky, night.low]} style={[s.sky, { paddingTop: inset.top + 14 }]}>
@@ -39,17 +40,17 @@ export default function Home() {
       <View style={s.inner}>
         <View style={s.top}>
           <View style={{ flex: 1 }}>
-            <Txt v="small" color={night.dim}>Hello {first}</Txt>
-            <Txt v="h2" color={night.text}>{ready ? `${inHostel} of ${beds} beds taken` : 'Illam'}</Txt>
+            <Txt v="h2" color={night.text} numberOfLines={1}>{name}</Txt>
+            <Txt v="small" color={night.dim}>{ROLE_LABEL[role]}</Txt>
           </View>
           <IconButton icon="cog-outline" label="Settings" color={night.text} bg="rgba(234,243,241,0.1)" onPress={() => router.push('/settings')} />
         </View>
-        {ready && hostel.length > 0 ? (
+        {ready && buildings.length > 0 ? (
           <>
-            <Facade name={settings.propertyName} rooms={hostel} tenants={active} lateIds={late} />
+            {buildings.map((b) => <Facade key={b.id} name={b.name} rooms={b.rooms} tenants={active} lateIds={late} />)}
             <View style={s.legend}>
               <Key color={lamp.base} label="Occupied" />
-              <Key color={alarm.base} label="Rent overdue" />
+              {office ? <Key color={alarm.base} label="Rent overdue" /> : null}
               <Key color={night.pane} label="Vacant" />
             </View>
           </>
@@ -60,8 +61,12 @@ export default function Home() {
 
   return (
     <TabPage top={sky}>
-      {rooms.length === 0 ? (
+      {rooms.length === 0 && !office ? (
+        <Empty icon="door" title="Nothing here yet" text="Rooms appear here once the owner’s phone has shared them." />
+      ) : rooms.length === 0 ? (
         <Empty icon="door" title="Start with your first room" text="Add a room with its beds and EB meter. Then add the people who live there." action="Add room" onAction={() => router.push('/room/form')} />
+      ) : !office ? (
+        <Button kind="quiet" icon="account-group-outline" label={`See all ${active.length} people`} style={{ marginTop: 18 }} onPress={() => router.navigate('/people')} />
       ) : (
         <>
           <Section title="Upcoming rent" />

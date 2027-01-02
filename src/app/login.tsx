@@ -81,8 +81,8 @@ export default function Login() {
         ) : null}
         {auth.status === 'noAccess' ? (
           <Animated.View entering={FadeIn} style={{ gap: 14 }}>
-            <Txt v="h2" color={night.text}>No access yet</Txt>
-            <Txt color={night.dim}>{auth.email} is not on the staff list. Ask the owner to add it under Settings, then this screen opens by itself.</Txt>
+            <Txt v="h2" color={night.text}>No access</Txt>
+            <Txt color={night.dim}>{auth.email} cannot open this app right now. Ask an owner to give you access, then this screen opens by itself.</Txt>
             <GoogleButton label="Use another account" busy={busy} onPress={() => run(signOut)} />
           </Animated.View>
         ) : null}

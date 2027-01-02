@@ -26,6 +26,17 @@ export const receiptNo = (list: Payment[]) => {
   return `${p.date.replace(/-/g, '')}-${p.id.slice(0, 5).toUpperCase()}`;
 };
 
+type Line = { label: string; small: string; amount: number };
+
+/** Advance and maintenance taken together are shown as one amount, with what comes back spelled out. */
+function toLines(list: Payment[]): Line[] {
+  const [advance, maintenance] = [list.find((x) => x.type === 'advance'), list.find((x) => x.type === 'maintenance')];
+  const both = Boolean(advance && maintenance);
+  return list.filter((x) => !(both && x === maintenance)).map((x) => (both && x === advance
+    ? { label: 'Advance (including maintenance charge)', small: `${rupees(advance!.amount)} refundable, ${rupees(maintenance!.amount)} maintenance`, amount: advance!.amount + maintenance!.amount }
+    : { label: LINES[x.type]!, small: x.rentFor ?? '', amount: x.amount }));
+}
+
 export function receiptHtml(property: string, list: Payment[]): string {
   const lines = sorted(list);
   const p = lines[0];
@@ -50,7 +61,7 @@ th { text-align: left; font-weight: normal; color: #444; }
 .items .total td { border-top: 1.5px solid #111; font-size: 16px; font-weight: bold; }
 .sign { margin: 56px 0 0 auto; width: 45%; border-top: 1px solid #111; padding-top: 5px; text-align: center; }
 </style></head><body>
-<h1>${esc(property)}</h1>
+<h1>${esc(p.issuer || property)}</h1>
 <p class="sub">Payment receipt</p>
 <table class="facts">
 ${fact('Receipt no.', receiptNo(list))}
@@ -61,7 +72,7 @@ ${fact('Paid by', METHOD[p.method])}
 ${notes.length ? fact('Note', notes.join(', ')) : ''}
 </table>
 <table class="items">
-${lines.map((x) => `<tr><td>${LINES[x.type]}${x.rentFor ? `<small>${esc(x.rentFor)}</small>` : ''}</td><td class="num">${rupees(x.amount)}</td></tr>`).join('\n')}
+${toLines(lines).map((x) => `<tr><td>${x.label}${x.small ? `<small>${esc(x.small)}</small>` : ''}</td><td class="num">${rupees(x.amount)}</td></tr>`).join('\n')}
 <tr class="total"><td>Total received</td><td class="num">${rupees(lines.reduce((n, x) => n + x.amount, 0))}</td></tr>
 </table>
 <p class="sign">Received by</p>

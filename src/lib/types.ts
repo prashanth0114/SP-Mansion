@@ -9,6 +9,8 @@ export type Room = {
   kind?: RoomKind;
   /** Room number, or the name of a shop or house. */
   number: string;
+  /** Missing on rooms saved before there could be several buildings: those are in 'main'. */
+  buildingId?: string;
   floor: number;
   capacity: number;
   defaultRent: number;
@@ -40,6 +42,8 @@ export type Tenant = {
   roomId: string;
   idType: IdType;
   organisation: string;
+  /** Missing on older records. */
+  emergencyName?: string;
   emergencyPhone: string;
   notes: string;
   photo: StoredFile | null;
@@ -86,6 +90,8 @@ export type Payment = {
   /** Rent only, missing on older payments: the due date it was paid against, and the months in words. */
   dueBefore?: ISODate;
   rentFor?: string;
+  /** Name printed on the receipt, kept so that renaming the mansion does not change old receipts. */
+  issuer?: string;
   createdAt: number;
 };
 
@@ -117,11 +123,17 @@ export type Reading = {
   createdAt: number;
 };
 
+/** The mansion's own building always has the id 'main'. */
+export type Building = { id: string; name: string };
+
 export type Settings = {
+  /** The mansion's name, used on receipts and in messages. */
   propertyName: string;
+  buildings: Building[];
   ebRate: number;
   remindDaysBefore: number;
   remindHour: number;
 };
 
-export type Member = { email: string; role: 'owner' | 'manager' };
+export type Role = 'owner' | 'coowner' | 'manager' | 'staff' | 'blocked';
+export type Member = { email: string; role: Role; name?: string };

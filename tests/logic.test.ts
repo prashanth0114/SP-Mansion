@@ -1,12 +1,15 @@
 import { describe, expect, it } from 'vitest';
 
-import { freeBeds, placeOf } from '../src/lib/beds';
+import { freeBeds, placeOf, receiptName } from '../src/lib/beds';
+import { audiences, canMessage, fillMessage, inAudience } from '../src/lib/bulk';
 import { charge, describeMonth, dueChoices, nextDueDate, previousDueDate, shiftDue, withCycle } from '../src/lib/cycle';
 import { addDays, addMonths, daysBetween, isISODate, relativeDue } from '../src/lib/dates';
+import { changes, contactAsTenant, toContact, toPlace } from '../src/lib/directory';
 import { advanceChange, applyRent, lastMonths, monthTotals, rentOwed, reverseRent, splitBill, upcomingRent } from '../src/lib/ledger';
 import { parseAmount, rupees, shortRupees } from '../src/lib/money';
 import { receiptHtml, receiptNo, receiptPayments } from '../src/lib/receipt';
 import { planReminders } from '../src/lib/reminders';
+import { rolesToGive } from '../src/lib/roles';
 import { rentSheetHtml, rentSheetRows } from '../src/lib/rent-sheet';
 import type { Expense, Payment, Room, Tenant } from '../src/lib/types';
 
@@ -153,7 +156,7 @@ describe('accounts', () => {
 
 describe('reminders', () => {
   const rooms = [{ id: 'r1', number: '101' } as Room];
-  const settings = { propertyName: '', ebRate: 8, remindDaysBefore: 2, remindHour: 9 };
+  const settings = { propertyName: '', buildings: [], ebRate: 8, remindDaysBefore: 2, remindHour: 9 };
   const plan = (t: Tenant[], now = new Date(2026, 1, 1, 8)) => planReminders(t, rooms, settings, now, '2026-02-01');
   const day = (d: Date) => `${d.getMonth() + 1}/${d.getDate()}`;
 
@@ -206,7 +209,9 @@ describe('receipts', () => {
       expect(list.map((p) => p.id).sort()).toEqual(['abcdefg', 'adv', 'm']);
       expect(receiptNo(list)).toBe('20261220-ABCDE');
       expect(receiptHtml('SP Mansion', list)).toContain('₹18,500');
+      expect(receiptHtml('SP Mansion', list)).toContain('₹12,000 refundable, ₹500 maintenance');
     }
+    expect(receiptHtml('New name', [pay({ issuer: 'Old & Co' })])).toContain('<h1>Old &amp; Co</h1>');
     expect(receiptPayments(all[3], all)).toEqual([all[3]]);
     expect(receiptPayments(all[3], [])).toEqual([all[3]]);
   });
@@ -221,5 +226,50 @@ describe('shops and houses', () => {
     expect(placeOf(shop, t)).toBe('Shop 1');
     expect(placeOf({ id: 'r1', number: '101' } as Room, t)).toBe('Room 101 · Bed A');
     expect(rentSheetRows([shop], [t], '2026-02-10')[0]).toMatchObject({ room: 'Shop 1', bed: '' });
+  });
+});
+
+describe('what staff can see', () => {
+  it('never includes money, notes or ID proofs', () => {
+    const t = tenant({ notes: 'owes 500', documents: [{ id: 'd', name: 'a', path: 'p', contentType: 'image/jpeg', kind: 'government' }] });
+    expect(Object.keys(toContact(t)).sort()).toEqual(['bed', 'emergencyName', 'emergencyPhone', 'id', 'name', 'organisation', 'phone', 'photo', 'roomId']);
+    expect(Object.keys(toPlace({ id: 'r', number: '1', floor: 0, capacity: 1, defaultRent: 9000 } as Room)).sort()).toEqual(['buildingId', 'capacity', 'floor', 'id', 'kind', 'number']);
+    expect(rentOwed(contactAsTenant(toContact(t)), '2030-01-01')).toBe(0);
+  });
+  it('writes only what changed, and settles', () => {
+    const [a, b] = [tenant({ id: 'a' }), tenant({ id: 'b' })];
+    // Firestore gives keys back in its own order.
+    const stored = (t: Tenant) => Object.fromEntries(Object.entries(toContact(t)).reverse()) as ReturnType<typeof toContact>;
+    expect(changes([a, b], [stored(a), stored(tenant({ id: 'gone' }))], toContact)).toEqual({ save: [toContact(b)], drop: ['gone'] });
+    expect(changes([a, b], [stored(a), stored(b)], toContact)).toEqual({ save: [], drop: [] });
+    expect(changes([{ ...a, phone: '1' }], [stored(a)], toContact).save).toHaveLength(1);
+  });
+});
+
+describe('roles', () => {
+  it('let co-owners change everyone but owners', () => {
+    expect(rolesToGive('coowner', 'owner')).toEqual([]);
+    expect(rolesToGive('coowner', 'staff')).not.toContain('owner');
+    expect(rolesToGive('owner', 'owner')).toContain('blocked');
+    for (const r of ['manager', 'staff', 'blocked'] as const) expect(rolesToGive(r, 'staff')).toEqual([]);
+  });
+});
+
+describe('buildings and messages', () => {
+  const buildings = [{ id: 'main', name: 'KS Complex' }, { id: 'b2', name: 'Gandhi Road' }];
+  const rooms = [{ id: 'r1', number: '101', floor: 1 }, { id: 's1', number: 'Shop 1', kind: 'shop', floor: 0, buildingId: 'b2' }] as Room[];
+  it('prints the mansion name for rooms and the building name for shops', () => {
+    const s = { propertyName: 'SP Mansion', buildings };
+    expect(rooms.map((r) => receiptName(s, r))).toEqual(['SP Mansion', 'Gandhi Road']);
+  });
+  it('picks the right people and fills in the message', () => {
+    const floor = (f: number) => (f ? `Floor ${f}` : 'Ground floor');
+    expect(audiences(buildings, rooms, floor).map((a) => a.label)).toEqual(['Everyone', 'Owes rent', 'KS Complex, floor 1', 'Gandhi Road, ground floor']);
+    const t = tenant({ name: 'Arun $& K', phone: '98765 43210' });
+    expect(inAudience('owes', t, rooms[0], '2026-01-20')).toBe(false);
+    expect(inAudience('owes', t, rooms[0], '2026-02-01')).toBe(true);
+    expect([inAudience('main/1', t, rooms[0], '2026-02-01'), inAudience('b2/0', t, rooms[0], '2026-02-01')]).toEqual([true, false]);
+    expect(fillMessage('Hi {name}, {amount} for {Room}', t, rooms[0], '2026-02-01')).toBe('Hi Arun $& K, ₹6,000 for Room 101');
+    expect([canMessage(t), canMessage(tenant({ phone: '12345' }))]).toEqual([true, false]);
   });
 });

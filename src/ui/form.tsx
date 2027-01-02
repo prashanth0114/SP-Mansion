@@ -66,6 +66,21 @@ export function Chip({ label, icon, on, onPress }: { label: string; icon?: IconN
   );
 }
 
+/** An amount with a tick box in front of it. */
+export function TickRow({ on, onPress, title, sub, amount }: { on: boolean; onPress: () => void; title: string; sub?: string; amount: string }) {
+  const c = useColors();
+  return (
+    <Press onPress={onPress} accessibilityRole="checkbox" accessibilityState={{ checked: on }} accessibilityLabel={`${title}, ${amount}`} style={[s.tick, { borderBottomColor: c.line }]}>
+      <Icon name={on ? 'checkbox-marked' : 'checkbox-blank-outline'} size={26} color={on ? c.good : c.sub} />
+      <View style={{ flex: 1 }}>
+        <Txt v="strong">{title}</Txt>
+        {sub ? <Txt v="small" tone="sub">{sub}</Txt> : null}
+      </View>
+      <Txt v="strong">{amount}</Txt>
+    </Press>
+  );
+}
+
 export function Toggle({ label, hint, value, onChange }: { label: string; hint?: string; value: boolean; onChange: (v: boolean) => void }) {
   const c = useColors();
   return (
@@ -107,5 +122,6 @@ const s = StyleSheet.create({
   text: { flex: 1, minWidth: 0, minHeight: 50, fontFamily: font.medium, fontSize: 16, paddingVertical: 0 },
   wrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   chip: { flexDirection: 'row', gap: 6, alignItems: 'center', borderWidth: 1.5, borderRadius: 14, paddingHorizontal: 14, minHeight: 44 },
+  tick: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 12, borderBottomWidth: StyleSheet.hairlineWidth },
   toggle: { flexDirection: 'row', alignItems: 'center', gap: 14, marginBottom: 18 },
 });
